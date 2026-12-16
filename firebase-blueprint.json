@@ -1,0 +1,214 @@
+{
+  "entities": {
+    "SuperAdmin": {
+      "title": "SuperAdmin",
+      "description": "Hidden super administrator record isolated from system admins and officers.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "addedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "addedBy", "createdAt"]
+    },
+    "StaffMember": {
+      "title": "StaffMember",
+      "description": "Matara DS Social Services officer or system administrator with granular access flags.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "designation": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["officer", "system_admin"] },
+        "status": { "type": "string", "enum": ["pending", "active", "suspended"] },
+        "canCreateBeneficiary": { "type": "boolean" },
+        "canEditBeneficiary": { "type": "boolean" },
+        "canDeleteBeneficiary": { "type": "boolean" },
+        "canManageWelfare": { "type": "boolean" },
+        "canSyncSheets": { "type": "boolean" },
+        "canExportData": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "designation",
+        "role",
+        "status",
+        "canCreateBeneficiary",
+        "canEditBeneficiary",
+        "canDeleteBeneficiary",
+        "canManageWelfare",
+        "canSyncSheets",
+        "canExportData",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Beneficiary": {
+      "title": "Beneficiary",
+      "description": "Disabled or elderly citizen registered with Matara DS Social Services Division.",
+      "type": "object",
+      "properties": {
+        "serialNo": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "fileNo": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "guardianName": { "type": "string", "maxLength": 150 },
+        "address": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "gnDivision": { "type": "string", "maxLength": 100 },
+        "disabilityStatus": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "beneficiaryGroup": { "type": "string", "enum": ["disabled", "elderly", "both"] },
+        "phone": { "type": "string", "maxLength": 30 },
+        "nic": { "type": "string", "maxLength": 20 },
+        "dob": { "type": "string", "maxLength": 20 },
+        "gender": { "type": "string", "enum": ["Male", "Female", "Other"] },
+        "qrCode": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "rehabPlan": { "type": "string", "maxLength": 500 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "serialNo",
+        "fileNo",
+        "name",
+        "guardianName",
+        "address",
+        "gnDivision",
+        "disabilityStatus",
+        "beneficiaryGroup",
+        "phone",
+        "nic",
+        "dob",
+        "gender",
+        "qrCode",
+        "rehabPlan",
+        "createdByUid",
+        "createdByName",
+        "updatedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WelfareActivity": {
+      "title": "WelfareActivity",
+      "description": "Social service welfare aid record (allowances, assistive equipment, housing aid, rehabilitation).",
+      "type": "object",
+      "properties": {
+        "beneficiaryId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "beneficiaryName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "beneficiaryNic": { "type": "string", "maxLength": 20 },
+        "serviceCategory": { "type": "string", "enum": ["allowance", "equipment", "housing_aid", "rehabilitation"] },
+        "serviceTitle": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "amountOrQty": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "numericAmount": { "type": "number" },
+        "status": { "type": "string", "enum": ["requested", "approved", "disbursed", "completed", "rejected"] },
+        "dateIssued": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "remarks": { "type": "string", "maxLength": 500 },
+        "handledByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "handledByName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "beneficiaryId",
+        "beneficiaryName",
+        "beneficiaryNic",
+        "serviceCategory",
+        "serviceTitle",
+        "amountOrQty",
+        "numericAmount",
+        "status",
+        "dateIssued",
+        "remarks",
+        "handledByUid",
+        "handledByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable action audit trail with hidden super admin tier isolation.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorEmail": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "actorRole": { "type": "string", "enum": ["officer", "system_admin", "super_admin"] },
+        "actorTier": { "type": "string", "enum": ["staff", "super_admin"] },
+        "action": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "targetType": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "details": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "actorUid",
+        "actorEmail",
+        "actorName",
+        "actorRole",
+        "actorTier",
+        "action",
+        "targetType",
+        "targetId",
+        "details",
+        "createdAt"
+      ]
+    },
+    "SystemSetting": {
+      "title": "SystemSetting",
+      "description": "Shared Google Sheets sync configuration without storing private secrets.",
+      "type": "object",
+      "properties": {
+        "spreadsheetId": { "type": "string", "maxLength": 200 },
+        "sheetTitle": { "type": "string", "maxLength": 120 },
+        "appsScriptUrl": { "type": "string", "maxLength": 350 },
+        "lastSyncedAt": { "type": "string", "maxLength": 64 },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "spreadsheetId",
+        "sheetTitle",
+        "appsScriptUrl",
+        "lastSyncedAt",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/super_admins/{uid}": {
+      "schema": { "$ref": "#/entities/SuperAdmin" },
+      "description": "Restricted hidden super administrator accounts isolated from system admins."
+    },
+    "/staff/{uid}": {
+      "schema": { "$ref": "#/entities/StaffMember" },
+      "description": "Divisional Secretariat social services officers and system administrators."
+    },
+    "/beneficiaries/{beneficiaryId}": {
+      "schema": { "$ref": "#/entities/Beneficiary" },
+      "description": "Registered disabled and elderly beneficiary records."
+    },
+    "/welfare_activities/{activityId}": {
+      "schema": { "$ref": "#/entities/WelfareActivity" },
+      "description": "Social service welfare aid records (allowances, equipment, housing aid, rehab)."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Tamper-evident audit logs isolated by actorTier."
+    },
+    "/system_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/SystemSetting" },
+      "description": "Shared Google Sheets and Apps Script endpoint configuration."
+    }
+  }
+}
