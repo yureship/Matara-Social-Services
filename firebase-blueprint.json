@@ -15,14 +15,26 @@
     },
     "StaffMember": {
       "title": "StaffMember",
-      "description": "Matara DS Social Services officer or system administrator with granular access flags.",
+      "description": "Matara DS staff member with role, 12-section assignments, designation, photo URL, and granular permissions.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "email": { "type": "string", "minLength": 3, "maxLength": 200 },
         "displayName": { "type": "string", "minLength": 1, "maxLength": 150 },
         "designation": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "role": { "type": "string", "enum": ["officer", "system_admin"] },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "role": {
+          "type": "string",
+          "enum": [
+            "officer",
+            "subject_officer",
+            "section_head",
+            "divisional_secretary",
+            "assistant_ds",
+            "system_admin"
+          ]
+        },
+        "assignedSections": { "type": "array" },
         "status": { "type": "string", "enum": ["pending", "active", "suspended"] },
         "canCreateBeneficiary": { "type": "boolean" },
         "canEditBeneficiary": { "type": "boolean" },
@@ -67,7 +79,7 @@
         "nic": { "type": "string", "maxLength": 20 },
         "dob": { "type": "string", "maxLength": 20 },
         "gender": { "type": "string", "enum": ["Male", "Female", "Other"] },
-        "qrCode": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "qrCode": { "type": "string", "maxLength": 64 },
         "rehabPlan": { "type": "string", "maxLength": 500 },
         "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdByName": { "type": "string", "minLength": 1, "maxLength": 150 },
@@ -134,6 +146,103 @@
         "updatedAt"
       ]
     },
+    "VoluntaryOrg": {
+      "title": "VoluntaryOrg",
+      "description": "Voluntary Social Service Organization / NGO registered under Act No. 31 of 1980 & Circular No. 06.",
+      "type": "object",
+      "properties": {
+        "orgName": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "regNo": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "regDate": { "type": "string", "maxLength": 20 },
+        "address": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "gnDivision": { "type": "string", "maxLength": 100 },
+        "registrationScope": { "type": "string", "enum": ["ds", "district", "national", "foreign"] },
+        "presidentInfo": { "type": "string", "maxLength": 180 },
+        "secretaryInfo": { "type": "string", "maxLength": 180 },
+        "treasurerInfo": { "type": "string", "maxLength": 180 },
+        "auditReportStatus": { "type": "string", "maxLength": 100 },
+        "actionPlanStatus": { "type": "string", "maxLength": 100 },
+        "progressReportStatus": { "type": "string", "maxLength": 100 },
+        "lastAgmDate": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["active", "pending_renewal", "inactive"] },
+        "handledByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "handledByName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "orgName",
+        "regNo",
+        "regDate",
+        "address",
+        "gnDivision",
+        "registrationScope",
+        "presidentInfo",
+        "secretaryInfo",
+        "treasurerInfo",
+        "auditReportStatus",
+        "actionPlanStatus",
+        "progressReportStatus",
+        "lastAgmDate",
+        "status",
+        "handledByUid",
+        "handledByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DivisionProgramRecord": {
+      "title": "DivisionProgramRecord",
+      "description": "Matara Kadawathsathara DS allied social & early childhood program records.",
+      "type": "object",
+      "properties": {
+        "programModule": {
+          "type": "string",
+          "enum": [
+            "nutrition",
+            "preschool",
+            "preschool_breakfast",
+            "guru_abhimani",
+            "women_dev",
+            "child_protection",
+            "medical_destitute",
+            "vocational_livelihood",
+            "field_inspection"
+          ]
+        },
+        "referenceNo": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "beneficiaryOrEntityName": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "nicOrId": { "type": "string", "maxLength": 40 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "gnDivision": { "type": "string", "maxLength": 100 },
+        "programDetail": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "amountOrMetric": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "enum": ["pending", "verified", "active", "completed", "referred"] },
+        "recordDate": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "remarks": { "type": "string", "maxLength": 500 },
+        "handledByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "handledByName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "programModule",
+        "referenceNo",
+        "beneficiaryOrEntityName",
+        "nicOrId",
+        "phone",
+        "gnDivision",
+        "programDetail",
+        "amountOrMetric",
+        "status",
+        "recordDate",
+        "remarks",
+        "handledByUid",
+        "handledByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "AuditLog": {
       "title": "AuditLog",
       "description": "Immutable action audit trail with hidden super admin tier isolation.",
@@ -142,7 +251,18 @@
         "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "actorEmail": { "type": "string", "minLength": 3, "maxLength": 200 },
         "actorName": { "type": "string", "minLength": 1, "maxLength": 150 },
-        "actorRole": { "type": "string", "enum": ["officer", "system_admin", "super_admin"] },
+        "actorRole": {
+          "type": "string",
+          "enum": [
+            "officer",
+            "subject_officer",
+            "section_head",
+            "divisional_secretary",
+            "assistant_ds",
+            "system_admin",
+            "super_admin"
+          ]
+        },
         "actorTier": { "type": "string", "enum": ["staff", "super_admin"] },
         "action": { "type": "string", "minLength": 1, "maxLength": 120 },
         "targetType": { "type": "string", "minLength": 1, "maxLength": 64 },
@@ -165,12 +285,15 @@
     },
     "SystemSetting": {
       "title": "SystemSetting",
-      "description": "Shared Google Sheets sync configuration without storing private secrets.",
+      "description": "Shared Google Sheets and per-section Apps Script endpoint configuration without storing secrets.",
       "type": "object",
       "properties": {
+        "sectionId": { "type": "string", "maxLength": 16 },
+        "ownerEmail": { "type": "string", "maxLength": 200 },
         "spreadsheetId": { "type": "string", "maxLength": 200 },
         "sheetTitle": { "type": "string", "maxLength": 120 },
         "appsScriptUrl": { "type": "string", "maxLength": 350 },
+        "discoveredTabs": { "type": "array" },
         "lastSyncedAt": { "type": "string", "maxLength": 64 },
         "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -192,7 +315,7 @@
     },
     "/staff/{uid}": {
       "schema": { "$ref": "#/entities/StaffMember" },
-      "description": "Divisional Secretariat social services officers and system administrators."
+      "description": "Divisional Secretariat staff across 12 social service sections, executive roles, and system admins."
     },
     "/beneficiaries/{beneficiaryId}": {
       "schema": { "$ref": "#/entities/Beneficiary" },
@@ -202,13 +325,21 @@
       "schema": { "$ref": "#/entities/WelfareActivity" },
       "description": "Social service welfare aid records (allowances, equipment, housing aid, rehab)."
     },
+    "/voluntary_orgs/{orgId}": {
+      "schema": { "$ref": "#/entities/VoluntaryOrg" },
+      "description": "Voluntary social service organizations / NGOs registered under Act No. 31 of 1980."
+    },
+    "/division_programs/{recordId}": {
+      "schema": { "$ref": "#/entities/DivisionProgramRecord" },
+      "description": "Nutrition allowances, preschools, breakfast program, Guru Abhimani, women, child protection, medical, vocational, and field inspection records."
+    },
     "/audit_logs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLog" },
       "description": "Tamper-evident audit logs isolated by actorTier."
     },
     "/system_settings/{settingId}": {
       "schema": { "$ref": "#/entities/SystemSetting" },
-      "description": "Shared Google Sheets and Apps Script endpoint configuration."
+      "description": "Shared primary and per-section Google Sheets sync endpoints."
     }
   }
 }

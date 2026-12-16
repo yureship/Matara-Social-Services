@@ -1,9 +1,10 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
   :root {
-    --font-display: 'Plus Jakarta Sans', 'Noto Sans Sinhala', system-ui, sans-serif;
-    --font-sans: 'DM Sans', 'Noto Sans Sinhala', system-ui, sans-serif;
+    --font-display: 'Plus Jakarta Sans', 'Noto Sans Sinhala', 'Noto Sans Tamil', system-ui, sans-serif;
+    --font-sans: 'DM Sans', 'Noto Sans Sinhala', 'Noto Sans Tamil', system-ui, sans-serif;
     --font-mono: 'JetBrains Mono', monospace;
   }
 
@@ -17,6 +18,17 @@
     color: #06281e;
     min-height: 100vh;
     -webkit-font-smoothing: antialiased;
+    transition: background-color 200ms ease, color 200ms ease;
+  }
+
+  .dark body {
+    background:
+      radial-gradient(circle at 12% 10%, rgba(16, 185, 129, 0.14) 0%, transparent 42%),
+      radial-gradient(circle at 88% 18%, rgba(4, 120, 87, 0.14) 0%, transparent 46%),
+      radial-gradient(circle at 75% 88%, rgba(6, 95, 70, 0.16) 0%, transparent 45%),
+      linear-gradient(160deg, #04130f 0%, #071e17 50%, #051612 100%);
+    color: #ecfdf5;
+    letter-spacing: 0.005em;
   }
 
   h1, h2, h3, h4, .font-display {
@@ -30,11 +42,17 @@
 }
 
 .glass-surface {
-  background: rgba(255, 255, 255, 0.74);
+  background: rgba(255, 255, 255, 0.76);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
   border: 1px solid rgba(6, 78, 59, 0.11);
   box-shadow: 0 8px 32px rgba(6, 78, 59, 0.06);
+}
+
+.dark .glass-surface {
+  background: rgba(8, 32, 25, 0.78);
+  border: 1px solid rgba(110, 231, 183, 0.14);
+  box-shadow: 0 10px 34px rgba(0, 0, 0, 0.35);
 }
 
 .glass-royal {
@@ -45,11 +63,22 @@
   box-shadow: 0 12px 32px rgba(6, 78, 59, 0.18);
 }
 
+.dark .glass-royal {
+  background: linear-gradient(135deg, rgba(6, 60, 45, 0.95) 0%, rgba(10, 82, 61, 0.92) 100%);
+  border: 1px solid rgba(110, 231, 183, 0.24);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
+}
+
 .glass-card-subtle {
   background: rgba(255, 255, 255, 0.64);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   border: 1px solid rgba(6, 78, 59, 0.09);
+}
+
+.dark .glass-card-subtle {
+  background: rgba(9, 36, 28, 0.68);
+  border: 1px solid rgba(110, 231, 183, 0.12);
 }
 
 /* Official Google Sign-In button styling */
@@ -79,6 +108,12 @@
   white-space: nowrap;
 }
 
+.dark .gsi-material-button {
+  background-color: #f8fafc;
+  color: #0f172a;
+  border-color: #cbd5e1;
+}
+
 .gsi-material-button:hover:not(:disabled) {
   background-color: #f9fafb;
   box-shadow: 0 4px 14px rgba(6, 78, 59, 0.12);
@@ -101,5 +136,6 @@
   }
   body {
     background: #ffffff !important;
+    color: #06281e !important;
   }
 }
