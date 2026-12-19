@@ -38,6 +38,7 @@ export type StaffRole =
   | 'subject_officer'
   | 'records_officer'
   | 'section_head'
+  | 'branch_staff_officer'
   | 'administrative_officer'
   | 'divisional_secretary'
   | 'assistant_ds'
@@ -58,6 +59,7 @@ export interface OfficerPermissions {
   canCompileAdminReport?: boolean;
   canEditHrPlan?: boolean;
   canManageOfficeOps?: boolean;
+  canEnterPostMail?: boolean;
 }
 
 export interface StaffMember extends OfficerPermissions {
@@ -75,6 +77,7 @@ export interface StaffMember extends OfficerPermissions {
   assignedSubSections?: SubSectionId[];
   customOfficerSubjects?: string[];
   adminReportChapters?: string[];
+  hrPlanBranches?: string[];
   status: StaffStatus;
   createdAt?: unknown;
   updatedAt?: unknown;

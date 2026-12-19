@@ -8,6 +8,7 @@ import {
   FileText,
   Plus,
   Printer,
+  ShieldCheck,
   Trash2,
   Upload,
   X,
@@ -28,6 +29,8 @@ import {
 import { t } from '../utils/i18n';
 import { SriLankaEmblem } from './SriLankaEmblem';
 import { ConfirmDialog } from './ConfirmDialog';
+import { StaffUpdatePayload } from './BranchAccessManager';
+import { ModuleAccessModal } from './ModuleAccessModal';
 
 interface AdminReportWorkspaceProps {
   chapters: AdminReportChapter[];
@@ -49,6 +52,7 @@ interface AdminReportWorkspaceProps {
     finalApprovedBy?: string;
   }) => Promise<string>;
   onDeleteChapter?: (id: string) => Promise<void>;
+  onUpdateStaff?: (uid: string, updates: StaffUpdatePayload & { adminReportChapters?: string[] }) => Promise<void>;
 }
 
 const REPORT_YEARS = ['2024', '2025', '2026', '2027'];
@@ -108,10 +112,13 @@ export const AdminReportWorkspace: React.FC<AdminReportWorkspaceProps> = ({
   lang,
   onSaveChapter,
   onDeleteChapter,
+  onUpdateStaff,
 }) => {
   const [selectedYear, setSelectedYear] = useState<string>('2025');
   const [viewMode, setViewMode] = useState<'editor' | 'book'>('editor');
   const [activeChapNo, setActiveChapNo] = useState<string>('01');
+  const [showAccessModal, setShowAccessModal] = useState(false);
+  const canManageAccess = Boolean((identity.isSystemAdmin || identity.isSuperAdmin) && onUpdateStaff);
 
   const canCompileFull =
     identity.isExecutiveOversight || Boolean(identity.staffProfile?.canCompileAdminReport);
@@ -465,10 +472,20 @@ export const AdminReportWorkspace: React.FC<AdminReportWorkspaceProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {canManageAccess && (
+              <button
+                type="button"
+                onClick={() => setShowAccessModal(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-semibold cursor-pointer"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>{t(lang, 'පරිච්ඡේද ප්‍රවේශය', 'Chapter Access', 'அத்தியாய அணுகல்')}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={handleExportBookWord}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/95 text-blue-950 font-semibold hover:bg-white"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/95 text-blue-950 font-semibold hover:bg-white cursor-pointer"
             >
               <FileText className="w-3.5 h-3.5" />
               <span>{t(lang, 'සම්පූර්ණ Word ග්‍රන්ථය', 'Export Word Book', 'Word நூல்')}</span>
@@ -479,7 +496,7 @@ export const AdminReportWorkspace: React.FC<AdminReportWorkspaceProps> = ({
                 setViewMode('book');
                 setTimeout(() => window.print(), 150);
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-400 text-emerald-950 font-bold hover:bg-amber-300"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-400 text-emerald-950 font-bold hover:bg-amber-300 cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5" />
               <span>{t(lang, 'අවසන් වාර්තාව Print / PDF', 'Print Full Book (PDF)', 'அச்சிடு / PDF')}</span>
@@ -1076,6 +1093,23 @@ export const AdminReportWorkspace: React.FC<AdminReportWorkspaceProps> = ({
           }
         }}
       />
+
+      {canManageAccess && onUpdateStaff && (
+        <ModuleAccessModal
+          open={showAccessModal}
+          onClose={() => setShowAccessModal(false)}
+          scope="admin_report"
+          moduleTitle={t(
+            lang,
+            'වාර්ෂික පාලන වාර්තාව (පරිච්ඡේද 01–16)',
+            'Annual Administration Report (Chapters 01–16)',
+            'வருடாந்த நிருவாக அறிக்கை'
+          )}
+          staffMembers={staffMembers}
+          lang={lang}
+          onUpdateStaff={onUpdateStaff}
+        />
+      )}
     </div>
   );
 };

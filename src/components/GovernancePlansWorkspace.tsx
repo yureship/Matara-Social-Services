@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   Check,
+  CheckCircle2,
   Columns3,
   Download,
   Edit3,
@@ -12,6 +13,8 @@ import {
   Printer,
   RotateCcw,
   Search,
+  Send,
+  ShieldCheck,
   Sparkles,
   Trash2,
   Upload,
@@ -25,6 +28,7 @@ import {
   SectionFieldDefinition,
   SectionId,
   SectionSchema,
+  StaffMember,
   SubSectionId,
 } from '../types';
 import { GovernancePlanInput, ResolvedIdentity } from '../services/firestoreService';
@@ -35,15 +39,18 @@ import {
   ParsedDocumentResult,
   parseUploadedExcelOrWordFile,
 } from '../utils/exportAndExcelUtils';
-import { DS_DIVISIONS } from '../utils/sriLankaUtils';
+import { DS_BRANCH_AND_SOCIAL_OPTIONS, DS_DIVISIONS, isExecutiveRole } from '../utils/sriLankaUtils';
 import { t } from '../utils/i18n';
 import { ConfirmDialog } from './ConfirmDialog';
 import { SriLankaEmblem } from './SriLankaEmblem';
+import { StaffUpdatePayload } from './BranchAccessManager';
+import { ModuleAccessModal, ModuleAccessScope } from './ModuleAccessModal';
 
 interface GovernancePlansWorkspaceProps {
   moduleId: GovernanceModuleId;
   records: GovernancePlanRecord[];
   sectionSchemas: Record<string, SectionSchema>;
+  staffMembers?: StaffMember[];
   identity: ResolvedIdentity;
   currentUserUid: string;
   lang: AppLanguage;
@@ -54,6 +61,7 @@ interface GovernancePlansWorkspaceProps {
   onUpdate: (id: string, input: Partial<GovernancePlanInput>) => Promise<void>;
   onDelete: (record: GovernancePlanRecord) => Promise<void>;
   onBatchDelete: (ids: string[]) => Promise<number>;
+  onUpdateStaff?: (uid: string, updates: StaffUpdatePayload) => Promise<void>;
 }
 
 const PLAN_YEAR_OPTIONS = ['2024', '2025', '2026', '2027', '2025-2029'];
@@ -90,6 +98,38 @@ const STATUS_META: Record<
   },
 };
 
+type MailActionStatus = 'dispatched' | 'under_review' | 'action_taken' | 'completed';
+
+const MAIL_ACTION_META: Record<
+  MailActionStatus,
+  { si: string; en: string; ta: string; badgeCls: string }
+> = {
+  dispatched: {
+    si: 'යොමු කරන ලදී',
+    en: 'Dispatched',
+    ta: 'அனுப்பப்பட்டது',
+    badgeCls: 'bg-sky-100 text-sky-900 dark:bg-sky-900/60 dark:text-sky-100 border-sky-300 dark:border-sky-700',
+  },
+  under_review: {
+    si: 'පරීක්ෂා කරමින්',
+    en: 'Under Review',
+    ta: 'பரிசீலனையில்',
+    badgeCls: 'bg-amber-100 text-amber-900 dark:bg-amber-900/60 dark:text-amber-100 border-amber-300 dark:border-amber-700',
+  },
+  action_taken: {
+    si: 'ක්‍රියාමාර්ග ගන්නා ලදී',
+    en: 'Action Taken',
+    ta: 'நடவடிக்கை எடுக்கப்பட்டது',
+    badgeCls: 'bg-indigo-100 text-indigo-900 dark:bg-indigo-900/60 dark:text-indigo-100 border-indigo-300 dark:border-indigo-700',
+  },
+  completed: {
+    si: 'සම්පූර්ණයි',
+    en: 'Completed',
+    ta: 'முடிவடைந்தது',
+    badgeCls: 'bg-emerald-100 text-emerald-900 dark:bg-emerald-900/60 dark:text-emerald-100 border-emerald-300 dark:border-emerald-700',
+  },
+};
+
 function sanitizeTitle(raw: string): string {
   const clean = (raw || '').trim();
   return (clean || 'Untitled Entry').slice(0, 200);
@@ -108,6 +148,7 @@ export const GovernancePlansWorkspace: React.FC<GovernancePlansWorkspaceProps> =
   moduleId,
   records,
   sectionSchemas,
+  staffMembers,
   identity,
   currentUserUid,
   lang,
@@ -118,10 +159,22 @@ export const GovernancePlansWorkspace: React.FC<GovernancePlansWorkspaceProps> =
   onUpdate,
   onDelete,
   onBatchDelete,
+  onUpdateStaff,
 }) => {
   const template = GOVERNANCE_MODULE_TEMPLATES[moduleId];
   const schemaKey = `schema_GOV_${moduleId as unknown as SubSectionId}`;
   const customSchema = sectionSchemas[schemaKey];
+  const canManageAccess = Boolean(
+    (identity.isSystemAdmin || identity.isSuperAdmin) && staffMembers && onUpdateStaff
+  );
+  const accessScope: ModuleAccessScope =
+    moduleId === 'resource_profile'
+      ? 'resource_profile'
+      : moduleId.startsWith('hr_plan_')
+      ? 'hr_plan'
+      : moduleId === 'post_mail' || moduleId === 'inventory' || moduleId === 'maintenance'
+      ? 'office_ops'
+      : 'planning_general';
 
   const activeColumns = useMemo<SectionFieldDefinition[]>(() => {
     if (customSchema && Array.isArray(customSchema.columns) && customSchema.columns.length > 0) {
@@ -130,18 +183,28 @@ export const GovernancePlansWorkspace: React.FC<GovernancePlansWorkspaceProps> =
     return template.defaultColumns.slice(0, 40);
   }, [customSchema, template]);
 
+  const isPostMail = moduleId === 'post_mail';
+  const isHrPlan = moduleId.startsWith('hr_plan_');
+
+  const visibleColumns = useMemo(
+    () => (isPostMail ? activeColumns.filter((c) => c.key !== 'routedOfficerUid') : activeColumns),
+    [activeColumns, isPostMail]
+  );
+
   const defaultYear = moduleId === 'strategic_plan' ? '2025-2029' : '2026';
   const [selectedYear, setSelectedYear] = useState<string>(defaultYear);
   const [selectedDivision, setSelectedDivision] = useState<string>('ALL');
   const [selectedSubCat, setSelectedSubCat] = useState<string>(
     template.subCategories?.[0]?.id || 'ALL'
   );
+  const [mailFilter, setMailFilter] = useState<'all' | 'routed_to_me' | 'pending'>('all');
   const [searchQuery, setSearchQuery] = useState('');
 
   // Keep subCategory aligned when moduleId changes
   React.useEffect(() => {
     setSelectedSubCat(template.subCategories?.[0]?.id || 'ALL');
     setSelectedYear(moduleId === 'strategic_plan' ? '2025-2029' : '2026');
+    setMailFilter('all');
     setSearchQuery('');
     setToast(null);
   }, [moduleId, template.subCategories]);
@@ -153,15 +216,30 @@ export const GovernancePlansWorkspace: React.FC<GovernancePlansWorkspaceProps> =
       return Boolean(identity.staffProfile?.canEditResourceProfile);
     }
     if (moduleId.startsWith('hr_plan_')) {
+      const hrBranches = Array.isArray(identity.staffProfile?.hrPlanBranches)
+        ? identity.staffProfile.hrPlanBranches
+        : [];
       return (
         identity.effectiveRole === 'section_head' ||
-        Boolean(identity.staffProfile?.canEditHrPlan)
+        identity.effectiveRole === 'branch_staff_officer' ||
+        Boolean(identity.staffProfile?.canEditHrPlan) ||
+        hrBranches.length > 0
       );
     }
-    if (moduleId === 'post_mail' || moduleId === 'inventory' || moduleId === 'maintenance') {
+    if (moduleId === 'post_mail') {
+      return (
+        Boolean(identity.staffProfile?.canEnterPostMail) ||
+        Boolean(identity.staffProfile?.canManageOfficeOps) ||
+        identity.effectiveRole === 'section_head' ||
+        identity.effectiveRole === 'branch_staff_officer' ||
+        identity.effectiveRole === 'records_officer'
+      );
+    }
+    if (moduleId === 'inventory' || moduleId === 'maintenance') {
       return (
         Boolean(identity.staffProfile?.canManageOfficeOps) ||
         identity.effectiveRole === 'section_head' ||
+        identity.effectiveRole === 'branch_staff_officer' ||
         identity.effectiveRole === 'records_officer'
       );
     }
@@ -169,20 +247,53 @@ export const GovernancePlansWorkspace: React.FC<GovernancePlansWorkspaceProps> =
     return identity.isActive;
   }, [identity, moduleId]);
 
+  const myHrNominatedBranches = useMemo(() => {
+    if (identity.isExecutiveOversight) return DS_BRANCH_AND_SOCIAL_OPTIONS;
+    const keys = Array.isArray(identity.staffProfile?.hrPlanBranches)
+      ? identity.staffProfile.hrPlanBranches
+      : [];
+    if (keys.length === 0) return [];
+    return DS_BRANCH_AND_SOCIAL_OPTIONS.filter((o) => keys.includes(o.key));
+  }, [identity]);
+
+  const isRoutedToCurrentUser = (rec: GovernancePlanRecord): boolean => {
+    if (!isPostMail) return false;
+    const targetUid = rec.fields?.routedOfficerUid || '';
+    const targetBranch = rec.fields?.routedBranch || '';
+    if (targetUid && targetUid === currentUserUid) return true;
+    const myBranches = Array.isArray(identity.assignedBranches) ? identity.assignedBranches : [];
+    if (targetBranch && (myBranches as string[]).includes(targetBranch)) return true;
+    if (targetBranch === 'SOCIAL' && Array.isArray(identity.assignedSections) && identity.assignedSections.length > 0) {
+      return true;
+    }
+    return false;
+  };
+
+  const canActOnMail = (rec: GovernancePlanRecord): boolean => {
+    if (!isPostMail) return false;
+    return identity.isExecutiveOversight || canModifyModule || isRoutedToCurrentUser(rec);
+  };
+
   const canDeleteRecord = (rec: GovernancePlanRecord): boolean => {
     if (identity.isExecutiveOversight) return true;
     if (moduleId === 'resource_profile') {
       return Boolean(identity.staffProfile?.canEditResourceProfile);
     }
     if (moduleId.startsWith('hr_plan_')) {
+      const hrBranches = Array.isArray(identity.staffProfile?.hrPlanBranches)
+        ? identity.staffProfile.hrPlanBranches
+        : [];
       return (
         identity.effectiveRole === 'section_head' ||
-        Boolean(identity.staffProfile?.canEditHrPlan)
+        identity.effectiveRole === 'branch_staff_officer' ||
+        Boolean(identity.staffProfile?.canEditHrPlan) ||
+        hrBranches.length > 0
       );
     }
     if (moduleId === 'post_mail' || moduleId === 'inventory' || moduleId === 'maintenance') {
       return (
         Boolean(identity.staffProfile?.canManageOfficeOps) ||
+        Boolean(identity.staffProfile?.canEnterPostMail) ||
         rec.submittedByUid === currentUserUid
       );
     }
@@ -204,7 +315,8 @@ export const GovernancePlansWorkspace: React.FC<GovernancePlansWorkspaceProps> =
       return (
         Boolean(identity.staffProfile?.canEditBeneficiary) ||
         rec.submittedByUid === currentUserUid ||
-        identity.effectiveRole === 'section_head'
+        identity.effectiveRole === 'section_head' ||
+        identity.effectiveRole === 'branch_staff_officer'
       );
     }
     return true;
@@ -241,10 +353,14 @@ export const GovernancePlansWorkspace: React.FC<GovernancePlansWorkspaceProps> =
     identity.staffProfile?.staffDivision || DS_DIVISIONS[0]
   );
 
-  // Confirm dialogs & Print View
+  // Confirm dialogs, Access modal, Mail Action modal & Print View
   const [confirmDeleteRow, setConfirmDeleteRow] = useState<GovernancePlanRecord | null>(null);
   const [confirmClearScope, setConfirmClearScope] = useState(false);
   const [showPrintView, setShowPrintView] = useState(false);
+  const [showAccessModal, setShowAccessModal] = useState(false);
+  const [actionModalRow, setActionModalRow] = useState<GovernancePlanRecord | null>(null);
+  const [actionStatusDraft, setActionStatusDraft] = useState<MailActionStatus>('under_review');
+  const [actionNoteDraft, setActionNoteDraft] = useState('');
 
   const moduleRecords = useMemo(
     () => records.filter((r) => r.moduleId === moduleId),
@@ -263,6 +379,12 @@ export const GovernancePlansWorkspace: React.FC<GovernancePlansWorkspaceProps> =
       ) {
         return false;
       }
+      if (isPostMail && mailFilter === 'routed_to_me' && !isRoutedToCurrentUser(rec)) {
+        return false;
+      }
+      if (isPostMail && mailFilter === 'pending' && (rec.fields?.actionStatus || 'dispatched') === 'completed') {
+        return false;
+      }
       if (q) {
         const hay = [
           rec.titleOrItem,
@@ -276,7 +398,83 @@ export const GovernancePlansWorkspace: React.FC<GovernancePlansWorkspaceProps> =
       }
       return true;
     });
-  }, [moduleRecords, selectedYear, selectedDivision, selectedSubCat, template.subCategories, searchQuery]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [moduleRecords, selectedYear, selectedDivision, selectedSubCat, template.subCategories, isPostMail, mailFilter, searchQuery, currentUserUid, identity]);
+
+  const routedBranchOfficers = useMemo(() => {
+    if (!isPostMail || !staffMembers) return [];
+    const targetBranch = formFields.routedBranch || '';
+    return staffMembers
+      .filter((m) => m.status === 'active')
+      .filter((m) => {
+        if (!targetBranch) return true;
+        if (targetBranch === 'SOCIAL') {
+          return (
+            !isExecutiveRole(m.role) &&
+            (!m.assignedBranches || m.assignedBranches.length === 0) &&
+            ((Array.isArray(m.assignedSections) && m.assignedSections.length > 0) ||
+              (m.staffDivision || '').toLowerCase().includes('social') ||
+              (m.staffDivision || '').includes('සමාජ'))
+          );
+        }
+        return Array.isArray(m.assignedBranches) && (m.assignedBranches as string[]).includes(targetBranch);
+      })
+      .sort((a, b) => a.displayName.localeCompare(b.displayName));
+  }, [isPostMail, staffMembers, formFields.routedBranch]);
+
+  const mailCounts = useMemo(() => {
+    if (!isPostMail) return { all: 0, mine: 0, pending: 0 };
+    return {
+      all: moduleRecords.length,
+      mine: moduleRecords.filter((r) => isRoutedToCurrentUser(r)).length,
+      pending: moduleRecords.filter((r) => (r.fields?.actionStatus || 'dispatched') !== 'completed').length,
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isPostMail, moduleRecords, currentUserUid, identity]);
+
+  const handleOpenMailAction = (rec: GovernancePlanRecord) => {
+    const rawSt = (rec.fields?.actionStatus || 'dispatched') as MailActionStatus;
+    setActionModalRow(rec);
+    setActionStatusDraft(
+      rawSt === 'completed' || rawSt === 'action_taken' || rawSt === 'under_review'
+        ? rawSt
+        : 'under_review'
+    );
+    setActionNoteDraft(rec.fields?.officerActionNote || '');
+  };
+
+  const handleSubmitMailAction = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!actionModalRow) return;
+    setBusy(true);
+    setToast(null);
+    try {
+      const updatedFields: Record<string, string> = {
+        ...(actionModalRow.fields || {}),
+        actionStatus: actionStatusDraft,
+        officerActionNote: actionNoteDraft.trim().slice(0, 1000),
+        actionUpdatedBy: (identity.staffProfile?.displayName || identity.staffProfile?.email || 'Officer').slice(0, 120),
+        actionUpdatedDate: new Date().toISOString().slice(0, 10),
+      };
+      // Strictly send only ['fields', 'status'] (+ updatedByUid/updatedAt in service) to satisfy canActOnRoutedMail
+      await onUpdate(actionModalRow.id, {
+        fields: updatedFields,
+        status: actionStatusDraft === 'completed' ? 'approved' : 'submitted',
+      });
+      setActionModalRow(null);
+      setToast({
+        type: 'ok',
+        text: t(lang, 'ලිපියේ ක්‍රියාමාර්ගය යාවත්කාලීන කරන ලදී.', 'Mail action updated.', 'தபால் நடவடிக்கை புதுப்பிக்கப்பட்டது.'),
+      });
+    } catch (err) {
+      setToast({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Failed to update mail action.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const deletableInScope = useMemo(
     () => filteredRecords.filter((r) => canDeleteRecord(r)),
@@ -291,6 +489,8 @@ export const GovernancePlansWorkspace: React.FC<GovernancePlansWorkspaceProps> =
     setFormDivision(
       selectedDivision !== 'ALL'
         ? selectedDivision
+        : isHrPlan && myHrNominatedBranches.length > 0
+        ? myHrNominatedBranches[0].divisionName
         : identity.staffProfile?.staffDivision || DS_DIVISIONS[0]
     );
     setFormSubCat(
@@ -305,6 +505,10 @@ export const GovernancePlansWorkspace: React.FC<GovernancePlansWorkspaceProps> =
     activeColumns.forEach((c) => {
       emptyMap[c.key] = '';
     });
+    if (isPostMail) {
+      emptyMap.actionStatus = 'dispatched';
+      emptyMap.mailDate = new Date().toISOString().slice(0, 10);
+    }
     setFormFields(emptyMap);
     setShowRowModal(true);
   };
@@ -628,10 +832,20 @@ export const GovernancePlansWorkspace: React.FC<GovernancePlansWorkspaceProps> =
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {canManageAccess && (
+                <button
+                  type="button"
+                  onClick={() => setShowAccessModal(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-purple-700 hover:bg-purple-800 text-xs font-semibold text-white cursor-pointer"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>{t(lang, 'නිලධාරී ප්‍රවේශය', 'Officer Access', 'அதிகாரி அணுகல்')}</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setShowPrintView(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/90 dark:bg-emerald-950/80 border border-emerald-900/15 dark:border-emerald-400/25 text-xs font-semibold text-emerald-950 dark:text-emerald-50 hover:bg-white shadow-sm"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/90 dark:bg-emerald-950/80 border border-emerald-900/15 dark:border-emerald-400/25 text-xs font-semibold text-emerald-950 dark:text-emerald-50 hover:bg-white cursor-pointer"
               >
                 <Printer className="w-3.5 h-3.5" />
                 <span>{t(lang, 'PDF මුද්‍රණය (A4)', 'Print / PDF', 'அச்சிடு / PDF')}</span>
@@ -639,7 +853,7 @@ export const GovernancePlansWorkspace: React.FC<GovernancePlansWorkspaceProps> =
               <button
                 type="button"
                 onClick={handleExportWord}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/90 dark:bg-emerald-950/80 border border-emerald-900/15 dark:border-emerald-400/25 text-xs font-semibold text-blue-900 dark:text-blue-200 hover:bg-white shadow-sm"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/90 dark:bg-emerald-950/80 border border-emerald-900/15 dark:border-emerald-400/25 text-xs font-semibold text-blue-900 dark:text-blue-200 hover:bg-white cursor-pointer"
               >
                 <FileText className="w-3.5 h-3.5" />
                 <span>Word (.doc)</span>
@@ -647,7 +861,7 @@ export const GovernancePlansWorkspace: React.FC<GovernancePlansWorkspaceProps> =
               <button
                 type="button"
                 onClick={handleExportExcel}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/90 dark:bg-emerald-950/80 border border-emerald-900/15 dark:border-emerald-400/25 text-xs font-semibold text-emerald-900 dark:text-emerald-100 hover:bg-white shadow-sm"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/90 dark:bg-emerald-950/80 border border-emerald-900/15 dark:border-emerald-400/25 text-xs font-semibold text-emerald-900 dark:text-emerald-100 hover:bg-white cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>Excel (.xlsx)</span>
@@ -706,6 +920,49 @@ export const GovernancePlansWorkspace: React.FC<GovernancePlansWorkspaceProps> =
                 >
                   {lang === 'si' ? sub.labelSi : sub.labelEn}
                 </button>
+              ))}
+            </div>
+          )}
+
+          {/* Post / Mail Routing Filter Tabs */}
+          {isPostMail && (
+            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-sky-900/10 dark:border-sky-400/15">
+              {(
+                [
+                  { id: 'all', label: `${t(lang, 'සියලුම ලිපි', 'All Mail', 'அனைத்தும்')} (${mailCounts.all})` },
+                  { id: 'routed_to_me', label: `${t(lang, 'මට / මගේ අංශයට යොමු කළ', 'Routed to My Branch / Me', 'எனக்கு / என் பிரிவிற்கு')} (${mailCounts.mine})` },
+                  { id: 'pending', label: `${t(lang, 'ක්‍රියාමාර්ග අවශ්‍ය', 'Pending Action', 'நிலுவையில்')} (${mailCounts.pending})` },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setMailFilter(tab.id)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+                    mailFilter === tab.id
+                      ? 'bg-sky-700 text-white border-sky-700'
+                      : 'bg-white/90 dark:bg-slate-900 text-sky-950 dark:text-sky-100 border-sky-300 dark:border-sky-700'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Nominated HR Branches indicator for non-executives */}
+          {isHrPlan && !identity.isExecutiveOversight && myHrNominatedBranches.length > 0 && (
+            <div className="pt-2 border-t border-emerald-900/10 flex flex-wrap items-center gap-1.5 text-[11px]">
+              <span className="font-bold text-emerald-950 dark:text-emerald-100">
+                {t(lang, 'ඔබ නම් කළ HR අංශ:', 'Your Nominated HR Branch(es):', 'HR பிரிவுகள்:')}
+              </span>
+              {myHrNominatedBranches.map((opt) => (
+                <span
+                  key={opt.key}
+                  className="px-2 py-0.5 rounded-md bg-purple-700 text-white font-semibold"
+                >
+                  {lang === 'si' ? opt.labelSi : opt.labelEn}
+                </span>
               ))}
             </div>
           )}
@@ -874,7 +1131,7 @@ export const GovernancePlansWorkspace: React.FC<GovernancePlansWorkspaceProps> =
                     <th className="py-3 px-3 font-bold whitespace-nowrap">
                       {t(lang, 'වර්ෂය / අංශය', 'Year / Division', 'ஆண்டு / பிரிவு')}
                     </th>
-                    {activeColumns.map((col) => (
+                    {visibleColumns.map((col) => (
                       <th key={col.key} className="py-3 px-3 font-bold min-w-[130px]">
                         {col.label}
                       </th>
@@ -892,8 +1149,17 @@ export const GovernancePlansWorkspace: React.FC<GovernancePlansWorkspaceProps> =
                     const st = STATUS_META[rec.status] || STATUS_META.submitted;
                     const allowEdit = canEditRecord(rec);
                     const allowDel = canDeleteRecord(rec);
+                    const allowAction = canActOnMail(rec);
+                    const routedHighlight = isPostMail && isRoutedToCurrentUser(rec);
                     return (
-                      <tr key={rec.id} className="hover:bg-emerald-50/45 dark:hover:bg-emerald-900/20">
+                      <tr
+                        key={rec.id}
+                        className={
+                          routedHighlight
+                            ? 'bg-sky-50/70 dark:bg-sky-950/35 hover:bg-sky-100/70 dark:hover:bg-sky-900/35'
+                            : 'hover:bg-emerald-50/45 dark:hover:bg-emerald-900/20'
+                        }
+                      >
                         <td className="py-2.5 px-3 font-mono-tabular text-emerald-900/60 dark:text-emerald-300/60">
                           {idx + 1}
                         </td>
@@ -908,8 +1174,33 @@ export const GovernancePlansWorkspace: React.FC<GovernancePlansWorkspaceProps> =
                             {rec.submittedByName}
                           </p>
                         </td>
-                        {activeColumns.map((col) => {
-                          const val = rec.fields?.[col.key] ?? rec.fields?.[col.label] ?? '';
+                        {visibleColumns.map((col) => {
+                          const rawVal = rec.fields?.[col.key] ?? rec.fields?.[col.label] ?? '';
+                          if (isPostMail && col.key === 'routedBranch' && rawVal) {
+                            const bOpt = DS_BRANCH_AND_SOCIAL_OPTIONS.find((o) => o.key === rawVal);
+                            return (
+                              <td key={col.key} className="py-2.5 px-3 align-top whitespace-nowrap">
+                                <span className="px-2 py-0.5 rounded-md bg-purple-100 dark:bg-purple-900/60 text-purple-900 dark:text-purple-100 text-[11px] font-bold">
+                                  {bOpt ? (lang === 'si' ? bOpt.labelSi : bOpt.labelEn) : rawVal}
+                                </span>
+                              </td>
+                            );
+                          }
+                          if (isPostMail && col.key === 'actionStatus') {
+                            const mKey = (rawVal || 'dispatched') as MailActionStatus;
+                            const mMeta = MAIL_ACTION_META[mKey];
+                            return (
+                              <td key={col.key} className="py-2.5 px-3 align-top whitespace-nowrap">
+                                {mMeta ? (
+                                  <span className={`inline-block px-2 py-0.5 rounded-md border text-[10px] font-bold ${mMeta.badgeCls}`}>
+                                    {mMeta[lang]}
+                                  </span>
+                                ) : (
+                                  rawVal || '—'
+                                )}
+                              </td>
+                            );
+                          }
                           return (
                             <td
                               key={col.key}
@@ -917,7 +1208,7 @@ export const GovernancePlansWorkspace: React.FC<GovernancePlansWorkspaceProps> =
                                 col.fieldType === 'number' ? 'font-mono-tabular font-semibold' : ''
                               }`}
                             >
-                              {val || '—'}
+                              {rawVal || '—'}
                             </td>
                           );
                         })}
@@ -928,6 +1219,17 @@ export const GovernancePlansWorkspace: React.FC<GovernancePlansWorkspaceProps> =
                         </td>
                         <td className="py-2.5 px-3 align-top text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1">
+                            {allowAction && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenMailAction(rec)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-sky-700 hover:bg-sky-800 text-white text-[10px] font-bold cursor-pointer"
+                                title={t(lang, 'පරීක්ෂා කර ක්‍රියාමාර්ගය සටහන් කරන්න', 'Inspect & Update Action', 'நடவடிக்கை')}
+                              >
+                                <CheckCircle2 className="w-3 h-3" />
+                                <span>{t(lang, 'ක්‍රියාමාර්ග', 'Action', 'நடவடிக்கை')}</span>
+                              </button>
+                            )}
                             {allowEdit && (
                               <button
                                 type="button"
@@ -1062,32 +1364,124 @@ export const GovernancePlansWorkspace: React.FC<GovernancePlansWorkspaceProps> =
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-emerald-900/10 dark:border-emerald-400/15">
-              {activeColumns.map((col) => (
-                <div key={col.key} className={col.fieldType === 'text' && col.label.length > 26 ? 'sm:col-span-2' : ''}>
-                  <label className="block text-[11px] font-semibold text-emerald-900/80 dark:text-emerald-200 mb-1">
-                    {col.label}
-                  </label>
-                  {col.fieldType === 'text' ? (
-                    <textarea
-                      rows={2}
-                      value={formFields[col.key] || ''}
-                      onChange={(e) =>
-                        setFormFields((prev) => ({ ...prev, [col.key]: e.target.value }))
-                      }
-                      className="w-full px-3 py-2 rounded-xl border border-emerald-900/15 dark:border-emerald-400/20 bg-white dark:bg-emerald-950/85 text-xs"
-                    />
-                  ) : (
-                    <input
-                      type={col.fieldType}
-                      value={formFields[col.key] || ''}
-                      onChange={(e) =>
-                        setFormFields((prev) => ({ ...prev, [col.key]: e.target.value }))
-                      }
-                      className="w-full px-3 py-2 rounded-xl border border-emerald-900/15 dark:border-emerald-400/20 bg-white dark:bg-emerald-950/85 text-xs font-mono-tabular"
-                    />
-                  )}
-                </div>
-              ))}
+              {activeColumns.map((col) => {
+                if (isPostMail && col.key === 'routedOfficerUid') return null;
+
+                if (isPostMail && col.key === 'routedBranch') {
+                  return (
+                    <div key={col.key}>
+                      <label className="block text-[11px] font-bold text-sky-900 dark:text-sky-200 mb-1 flex items-center gap-1">
+                        <Send className="w-3 h-3" />
+                        <span>{col.label}</span>
+                      </label>
+                      <select
+                        value={formFields.routedBranch || ''}
+                        onChange={(e) => {
+                          const nextBr = e.target.value;
+                          const matchedOpt = DS_BRANCH_AND_SOCIAL_OPTIONS.find((o) => o.key === nextBr);
+                          if (matchedOpt) setFormDivision(matchedOpt.divisionName);
+                          setFormFields((prev) => ({
+                            ...prev,
+                            routedBranch: nextBr,
+                            routedOfficerUid: '',
+                            routedOfficer: '',
+                          }));
+                        }}
+                        className="w-full px-3 py-2 rounded-xl border border-sky-400 dark:border-sky-600 bg-white dark:bg-slate-950 text-xs font-semibold"
+                      >
+                        <option value="">{t(lang, '-- අංශය තෝරන්න --', '-- Select Target Branch --', '-- பிரிவைத் தேர்ந்தெடு --')}</option>
+                        {DS_BRANCH_AND_SOCIAL_OPTIONS.map((opt) => (
+                          <option key={opt.key} value={opt.key}>
+                            {lang === 'si' ? opt.labelSi : opt.labelEn}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  );
+                }
+
+                if (isPostMail && col.key === 'routedOfficer') {
+                  return (
+                    <div key={col.key}>
+                      <label className="block text-[11px] font-bold text-sky-900 dark:text-sky-200 mb-1">
+                        {col.label}
+                      </label>
+                      <select
+                        value={formFields.routedOfficerUid || ''}
+                        onChange={(e) => {
+                          const uid = e.target.value;
+                          const off = staffMembers?.find((m) => m.uid === uid);
+                          setFormFields((prev) => ({
+                            ...prev,
+                            routedOfficerUid: uid,
+                            routedOfficer: off ? `${off.displayName} (${off.designation})` : '',
+                          }));
+                        }}
+                        className="w-full px-3 py-2 rounded-xl border border-sky-400 dark:border-sky-600 bg-white dark:bg-slate-950 text-xs"
+                      >
+                        <option value="">
+                          {t(lang, '-- අංශයේ සියලු නිලධාරීන් වෙත --', '-- Whole Branch (Optional Specific Officer) --', '-- முழு பிரிவு --')}
+                        </option>
+                        {routedBranchOfficers.map((off) => (
+                          <option key={off.uid} value={off.uid}>
+                            {off.displayName} ({off.designation})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  );
+                }
+
+                if (isPostMail && col.key === 'actionStatus') {
+                  return (
+                    <div key={col.key}>
+                      <label className="block text-[11px] font-semibold text-emerald-900/80 dark:text-emerald-200 mb-1">
+                        {col.label}
+                      </label>
+                      <select
+                        value={formFields.actionStatus || 'dispatched'}
+                        onChange={(e) =>
+                          setFormFields((prev) => ({ ...prev, actionStatus: e.target.value }))
+                        }
+                        className="w-full px-3 py-2 rounded-xl border border-emerald-900/15 dark:border-emerald-400/20 bg-white dark:bg-emerald-950/85 text-xs font-semibold"
+                      >
+                        {Object.entries(MAIL_ACTION_META).map(([k, meta]) => (
+                          <option key={k} value={k}>
+                            {meta[lang]}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  );
+                }
+
+                return (
+                  <div key={col.key} className={col.fieldType === 'text' && col.label.length > 26 ? 'sm:col-span-2' : ''}>
+                    <label className="block text-[11px] font-semibold text-emerald-900/80 dark:text-emerald-200 mb-1">
+                      {col.label}
+                    </label>
+                    {col.fieldType === 'text' ? (
+                      <textarea
+                        rows={2}
+                        value={formFields[col.key] || ''}
+                        onChange={(e) =>
+                          setFormFields((prev) => ({ ...prev, [col.key]: e.target.value }))
+                        }
+                        className="w-full px-3 py-2 rounded-xl border border-emerald-900/15 dark:border-emerald-400/20 bg-white dark:bg-emerald-950/85 text-xs"
+                      />
+                    ) : (
+                      <input
+                        type={col.fieldType}
+                        value={formFields[col.key] || ''}
+                        onChange={(e) =>
+                          setFormFields((prev) => ({ ...prev, [col.key]: e.target.value }))
+                        }
+                        className="w-full px-3 py-2 rounded-xl border border-emerald-900/15 dark:border-emerald-400/20 bg-white dark:bg-emerald-950/85 text-xs font-mono-tabular"
+                      />
+                    )}
+                  </div>
+                );
+              })}
             </div>
 
             <div className="flex justify-end gap-2 pt-2">
@@ -1411,7 +1805,7 @@ export const GovernancePlansWorkspace: React.FC<GovernancePlansWorkspaceProps> =
                   <th className="border border-emerald-950 px-2 py-1.5 text-left">
                     {t(lang, 'වර්ෂය / අංශය', 'Year / Division', 'ஆண்டு / பிரிவு')}
                   </th>
-                  {activeColumns.map((c) => (
+                  {visibleColumns.map((c) => (
                     <th key={c.key} className="border border-emerald-950 px-2 py-1.5 text-left">
                       {c.label}
                     </th>
@@ -1427,7 +1821,7 @@ export const GovernancePlansWorkspace: React.FC<GovernancePlansWorkspaceProps> =
                       <br />
                       {rec.divisionName}
                     </td>
-                    {activeColumns.map((c) => (
+                    {visibleColumns.map((c) => (
                       <td key={c.key} className="border border-slate-300 px-2 py-1.5 align-top whitespace-pre-wrap">
                         {rec.fields?.[c.key] ?? rec.fields?.[c.label] ?? ''}
                       </td>
@@ -1507,6 +1901,107 @@ export const GovernancePlansWorkspace: React.FC<GovernancePlansWorkspaceProps> =
           }
         }}
       />
+
+      {/* Routed Mail Officer Inspection & Action Modal */}
+      {actionModalRow && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4 no-print">
+          <form
+            onSubmit={handleSubmitMailAction}
+            className="bg-white dark:bg-slate-900 border border-sky-300 dark:border-sky-700 rounded-2xl max-w-lg w-full p-5 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3">
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-950 dark:text-white flex items-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 text-sky-700 dark:text-sky-300" />
+                  <span>{t(lang, 'ලිපිය පරීක්ෂා කර ක්‍රියාමාර්ගය සටහන් කරන්න', 'Inspect Letter & Record Action', 'நடவடிக்கையைப் பதிவு செய்')}</span>
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+                  {actionModalRow.fields?.mailRegNo || ''} · {actionModalRow.fields?.subjectMatter || actionModalRow.titleOrItem}
+                </p>
+              </div>
+              <button type="button" onClick={() => setActionModalRow(null)} className="p-1 text-slate-500 hover:text-slate-900">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-xl bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 p-3 text-[11px] space-y-1 text-slate-800 dark:text-slate-200">
+              <p><strong>{t(lang, 'එවන්නා / ලබන්නා:', 'From / To:', 'அனுப்புநர்:')}</strong> {actionModalRow.fields?.senderOrRecipient || '—'}</p>
+              <p><strong>{t(lang, 'දිනය:', 'Date:', 'திகதி:')}</strong> {actionModalRow.fields?.mailDate || '—'}</p>
+              <p><strong>{t(lang, 'යොමු කළ අංශය:', 'Routed Branch:', 'பிரிவு:')}</strong> {DS_BRANCH_AND_SOCIAL_OPTIONS.find((o) => o.key === actionModalRow.fields?.routedBranch)?.labelSi || actionModalRow.fields?.routedBranch || '—'}</p>
+              {actionModalRow.fields?.routedOfficer && (
+                <p><strong>{t(lang, 'නම් කළ නිලධාරී:', 'Officer:', 'அதிகாரி:')}</strong> {actionModalRow.fields.routedOfficer}</p>
+              )}
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold text-slate-800 dark:text-slate-200 mb-1">
+                {t(lang, 'ක්‍රියාමාර්ග තත්ත්වය (Action Status)', 'Action Status', 'நிலை')}
+              </label>
+              <select
+                value={actionStatusDraft}
+                onChange={(e) => setActionStatusDraft(e.target.value as MailActionStatus)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-bold"
+              >
+                {Object.entries(MAIL_ACTION_META).map(([k, meta]) => (
+                  <option key={k} value={k}>
+                    {meta[lang]}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold text-slate-800 dark:text-slate-200 mb-1">
+                {t(lang, 'ගත් ක්‍රියාමාර්ගය / සටහන (Officer Action Note)', 'Officer Action / Remarks', 'நடவடிக்கைக் குறிப்பு')}
+              </label>
+              <textarea
+                rows={4}
+                required
+                maxLength={1000}
+                value={actionNoteDraft}
+                onChange={(e) => setActionNoteDraft(e.target.value)}
+                placeholder={t(
+                  lang,
+                  'ලිපිය පරීක්ෂා කර ගත් ක්‍රියාමාර්ගය හෝ පිළිතුරු සටහන මෙහි ඇතුළත් කරන්න...',
+                  'Enter inspection findings, actions taken, or reply reference...',
+                  'எடுத்த நடவடிக்கையை உள்ளிடவும்...'
+                )}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setActionModalRow(null)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 cursor-pointer"
+              >
+                {t(lang, 'අවලංගු කරන්න', 'Cancel', 'ரத்து செய்')}
+              </button>
+              <button
+                type="submit"
+                disabled={busy}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-sky-700 hover:bg-sky-800 text-white text-xs font-bold cursor-pointer"
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>{t(lang, 'ක්‍රියාමාර්ගය සුරකින්න', 'Save Action', 'சேமி')}</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {canManageAccess && staffMembers && onUpdateStaff && (
+        <ModuleAccessModal
+          open={showAccessModal}
+          onClose={() => setShowAccessModal(false)}
+          scope={accessScope}
+          moduleTitle={lang === 'si' ? template.labelSi : lang === 'ta' ? template.labelTa : template.labelEn}
+          staffMembers={staffMembers}
+          lang={lang}
+          onUpdateStaff={onUpdateStaff}
+        />
+      )}
     </>
   );
 };

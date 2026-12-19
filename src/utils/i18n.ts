@@ -40,9 +40,9 @@ export const APP_STRINGS = {
       ta: 'பிரதான கட்டுப்பாட்டுப் பலகை',
     },
     coreBranchesGroup: {
-      si: 'ප්‍රධාන කාර්යාල අංශ (01–08)',
-      en: 'Core DS Branches (01–08)',
-      ta: 'பிரதான பிரிவுகள் (01–08)',
+      si: 'ප්‍රධාන කාර්යාල අංශ',
+      en: 'Core DS Branches',
+      ta: 'பிரதான பிரிவுகள்',
     },
     socialServicesGroup: {
       si: 'සමාජ සේවා අංශය (Social Services)',

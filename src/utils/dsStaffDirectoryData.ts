@@ -31,10 +31,17 @@ export function mapDivisionStringToBranchesAndSections(
   const desLower = des.toLowerCase();
 
   // Executive / All branch
-  if (div.includes('all branch') || div.includes('සියලුම') || des.includes('ප්‍රාදේශීය ලේකම්') || des.includes('පරිපාලන නිලධාරී')) {
+  if (
+    div.includes('all branch') ||
+    div.includes('සියලුම') ||
+    des.includes('ප්‍රාදේශීය ලේකම්') ||
+    des.includes('පරිපාලන නිලධාරී') ||
+    desLower.includes('divisional secretary') ||
+    desLower.includes('administrative officer')
+  ) {
     let role: StaffRole = 'administrative_officer';
-    if (des.includes('සහකාර ප්‍රාදේශීය ලේකම්')) role = 'assistant_ds';
-    else if (des.includes('ප්‍රාදේශීය ලේකම්')) role = 'divisional_secretary';
+    if (des.includes('සහකාර ප්‍රාදේශීය ලේකම්') || desLower.includes('assistant ds')) role = 'assistant_ds';
+    else if (des.includes('ප්‍රාදේශීය ලේකම්') || desLower.includes('divisional secretary')) role = 'divisional_secretary';
     return {
       branches: [...ALL_BRANCH_IDS],
       sections: [...ALL_SECTION_IDS],
@@ -64,37 +71,51 @@ export function mapDivisionStringToBranchesAndSections(
   // Social Services or specialty subject mapping with sub-section precision
   const isSocialServices = div.includes('social') || div.includes('සමාජ');
   if (isSocialServices) {
-    if (des.includes('පරිසර')) sections.add('01');
-    if (des.includes('ඵලදායීතා') || des.includes('ඵලදායිතා')) sections.add('02');
-    if (des.includes('දේශීය වෛද්‍ය') || des.includes('ආයුර්වේද')) sections.add('03');
-    if (des.includes('අන්තරායකර ඖෂධ') || des.includes('මත්ද්‍රව්‍ය')) sections.add('04');
-    if (des.includes('සමථ')) sections.add('05');
-    if (des.includes('ක්‍රීඩා')) sections.add('06');
-    if (des.includes('විදේශ රැකියා')) sections.add('07');
-    if (des.includes('නිපුණතා') || des.includes('කුඩා ව්‍යාපාර')) sections.add('08');
-    if (des.includes('උපදේශන') || des.includes('මානව සම්පත්')) sections.add('09');
-    if (des.includes('තරුණ')) sections.add('10');
-    if (des.includes('බෞද්ධ') || des.includes('පූජා භූමි')) {
+    if (des.includes('පරිසර') || desLower.includes('parisara') || desLower.includes('environment')) sections.add('01');
+    if (des.includes('ඵලදායීතා') || des.includes('ඵලදායිතා') || desLower.includes('productivity') || desLower.includes('paladayitha')) sections.add('02');
+    if (des.includes('දේශීය වෛද්‍ය') || des.includes('ආයුර්වේද') || desLower.includes('ayurveda') || desLower.includes('indigenous')) sections.add('03');
+    if (des.includes('අන්තරායකර') || des.includes('මත්ද්‍රව්‍ය') || desLower.includes('drug')) sections.add('04');
+    if (des.includes('සමථ') || desLower.includes('samatha') || desLower.includes('mediation')) sections.add('05');
+    if (des.includes('ක්‍රීඩා') || desLower.includes('krida') || desLower.includes('sport')) sections.add('06');
+    if (des.includes('විදේශ රැකියා') || desLower.includes('foreign employment') || desLower.includes('slbfe')) sections.add('07');
+    if (des.includes('නිපුණතා') || des.includes('කුඩා ව්‍යාපාර') || desLower.includes('skill') || desLower.includes('enterprise') || desLower.includes('sedu')) sections.add('08');
+    if (des.includes('උපදේශන') || des.includes('මනෝ') || des.includes('මානව සම්පත්') || desLower.includes('counsel')) sections.add('09');
+    if (des.includes('තරුණ') || desLower.includes('youth')) sections.add('10');
+    if (des.includes('බෞද්ධ') || des.includes('පූජා භූමි') || des.includes('දහම් පාස') || des.includes('විහාර') || desLower.includes('buddhist')) {
       sections.add('11');
       if (des.includes('පූජා භූමි')) {
         ['11a', '11j', '11k'].forEach((s) => subSections.add(s));
+      } else if (des.includes('දහම් පාස')) {
+        ['11b', '11d', '11e', '11f', '11g', '11h', '11i', '11j'].forEach((s) => subSections.add(s));
       } else {
         ['11a', '11b', '11c', '11d', '11e', '11f', '11g', '11h', '11i', '11j', '11k', '11l', '11m'].forEach((s) =>
           subSections.add(s)
         );
       }
     }
-    if (des.includes('ආපදා')) {
+    if (des.includes('ආපදා') || desLower.includes('disaster')) {
       sections.add('12');
       ['12a', '12b', '12c', '12d'].forEach((s) => subSections.add(s));
     }
-    if (des.includes('සංස්කෘතික')) {
+    if (des.includes('සංස්කෘතික') || des.includes('කලා') || desLower.includes('cultural')) {
       sections.add('13');
       ['13a', '13b', '13c', '13d', '13e'].forEach((s) => subSections.add(s));
     }
-    if (des.includes('නිවාස')) {
+    if (des.includes('නිවාස') || desLower.includes('housing')) {
       sections.add('14');
       subSections.add('14f');
+    }
+    if (des.includes('ආබාධිත') || desLower.includes('disab')) {
+      sections.add('14');
+      ['14a', '14d'].forEach((s) => subSections.add(s));
+    }
+    if (des.includes('වකුගඩු') || desLower.includes('kidney') || desLower.includes('ckdu')) {
+      sections.add('14');
+      subSections.add('14b');
+    }
+    if (des.includes('ස්වේච්ඡා') || desLower.includes('ngo') || desLower.includes('voluntary')) {
+      sections.add('14');
+      subSections.add('14c');
     }
     if (
       des.includes('සමාජ සේවා') ||
@@ -107,18 +128,19 @@ export function mapDivisionStringToBranchesAndSections(
       des.includes('සංඛ්‍යාලේඛණ') ||
       des.includes('ග්‍රා.ආර්ථික') ||
       des.includes('කළමනාකරණ') ||
-      des.includes('කාර්යාල')
+      des.includes('කාර්යාල') ||
+      desLower.includes('social service')
     ) {
       sections.add('14');
-      if (des.includes('සමාජ සේවා')) {
+      if (des.includes('සමාජ සේවා') || desLower.includes('social service')) {
         ['14a', '14b', '14c', '14d', '14e', '14f', '14g', '14h', '14i', '14j'].forEach((s) => subSections.add(s));
       }
     }
-    if (des.includes('වැඩිහිටි')) {
+    if (des.includes('වැඩිහිටි') || desLower.includes('elder') || desLower.includes('senior')) {
       sections.add('15');
       ['15a', '15b'].forEach((s) => subSections.add(s));
     }
-    if (des.includes('ප්‍රජා විශෝධන') || des.includes('විශෝධන')) {
+    if (des.includes('ප්‍රජා විශෝධන') || des.includes('විශෝධන') || desLower.includes('correction') || desLower.includes('probation')) {
       sections.add('16');
       ['16a', '16b'].forEach((s) => subSections.add(s));
     }
@@ -132,24 +154,38 @@ export function mapDivisionStringToBranchesAndSections(
   const parenMatch = des.match(/\(([^)]+)\)/);
   if (parenMatch && parenMatch[1]) {
     subjects.push(parenMatch[1].trim());
-  } else if (des.includes('විදාතා')) {
+  } else if (des.includes('විදාතා') || desLower.includes('vidatha')) {
     subjects.push('විදාතා තාක්ෂණ ඒකකය (Vidatha)');
-  } else if (des.includes('විශ්‍රාම වැටුප්')) {
+  } else if (des.includes('විශ්‍රාම වැටුප්') || desLower.includes('pension')) {
     subjects.push('විශ්‍රාම වැටුප් (Pensions)');
-  } else if (des.includes('හැඳුනුම්පත්') || des.includes('හැදුනුම්පත්')) {
+  } else if (des.includes('හැඳුනුම්පත්') || des.includes('හැදුනුම්පත්') || desLower.includes('nic')) {
     subjects.push('ජාතික හැඳුනුම්පත් (NIC)');
   }
 
   // Role heuristic
   let role: StaffRole = 'subject_officer';
   if (
+    des.includes('අංශ ප්‍රධානී') ||
+    des.includes('ප්‍රධාන ලිපිකරු') ||
+    desLower.includes('section head') ||
+    desLower.includes('head of') ||
+    desLower.includes('chief clerk')
+  ) {
+    role = 'section_head';
+  } else if (
     des.includes('ගණකාධිකාරී') ||
     des.includes('නියෝජ්‍ය අධ්‍යක්ෂ') ||
     des.includes('සහකාර අධ්‍යක්ෂ') ||
     des.includes('පරිපාලන ග්‍රාම නිලධාරී') ||
-    des.includes('අතිරේක දිස්ත්‍රික් රෙජිස්ට්‍රාර්')
+    des.includes('අතිරේක දිස්ත්‍රික් රෙජිස්ට්‍රාර්') ||
+    des.includes('මාණ්ඩලික') ||
+    desLower.includes('accountant') ||
+    desLower.includes('deputy director') ||
+    desLower.includes('assistant director') ||
+    desLower.includes('staff officer') ||
+    desLower.includes('additional district registrar')
   ) {
-    role = 'section_head';
+    role = 'branch_staff_officer';
   } else if (
     des.includes('කළමනාකරණ සේවා') ||
     des.includes('කාර්යාල කාර්ය සහායක') ||
@@ -157,27 +193,36 @@ export function mapDivisionStringToBranchesAndSections(
     des.includes('මුරකරු') ||
     des.includes('රියදුරු') ||
     des.includes('පිළිගැනීමේ') ||
-    desLower.includes('records')
+    desLower.includes('records') ||
+    desLower.includes('management service') ||
+    desLower.includes('office assistant')
   ) {
     role = 'records_officer';
   }
 
-  let staffDivision = 'සමාජ සේවා අංශය (Social Services Division)';
-  if (branches.has('B01') && branches.has('B02')) {
-    staffDivision = 'පාලන අංශය (Administration)';
-  } else if (branches.has('B01')) staffDivision = 'ආයතන අංශය (Establishments)';
-  else if (branches.has('B02')) staffDivision = 'පාලන අංශය (Administration)';
-  else if (branches.has('B03')) staffDivision = 'ගිණුම් අංශය (Accounts)';
-  else if (branches.has('B04')) staffDivision = 'රෙජිස්ට්‍රාර් අංශය (Registrar)';
-  else if (branches.has('B05')) staffDivision = 'සමෘද්ධි අංශය (Samurdhi)';
-  else if (branches.has('B06')) staffDivision = 'ඉඩම් අංශය (Lands)';
-  else if (branches.has('B07')) staffDivision = 'සංවර්ධන අංශය (Development)';
-  else if (branches.has('B08')) staffDivision = 'ග්‍රාම නිලධාරී අංශය (Grama Niladhari)';
+  // Strict single-branch exclusivity for non-executive officers
+  const primaryBranchList: BranchId[] = isSocialServices
+    ? []
+    : branches.size > 0
+    ? [Array.from(branches)[0]]
+    : [];
+  const primaryBranch = primaryBranchList[0];
+
+  let staffDivision = divisionRaw.trim() || 'ආයතන අංශය (Establishments)';
+  if (isSocialServices) staffDivision = 'සමාජ සේවා අංශය (Social Services Division)';
+  else if (primaryBranch === 'B01') staffDivision = 'ආයතන අංශය (Establishments)';
+  else if (primaryBranch === 'B02') staffDivision = 'පාලන අංශය (Administration)';
+  else if (primaryBranch === 'B03') staffDivision = 'ගිණුම් අංශය (Accounts)';
+  else if (primaryBranch === 'B04') staffDivision = 'රෙජිස්ට්‍රාර් අංශය (Registrar)';
+  else if (primaryBranch === 'B05') staffDivision = 'සමෘද්ධි අංශය (Samurdhi)';
+  else if (primaryBranch === 'B06') staffDivision = 'ඉඩම් අංශය (Lands)';
+  else if (primaryBranch === 'B07') staffDivision = 'සංවර්ධන අංශය (Development)';
+  else if (primaryBranch === 'B08') staffDivision = 'ග්‍රාම නිලධාරී අංශය (Grama Niladhari)';
 
   return {
-    branches: Array.from(branches),
-    sections: Array.from(sections),
-    subSections: Array.from(subSections),
+    branches: primaryBranchList,
+    sections: isSocialServices ? Array.from(sections) : [],
+    subSections: isSocialServices ? Array.from(subSections) : [],
     staffDivision,
     role,
     defaultSubjects: subjects,

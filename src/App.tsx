@@ -78,6 +78,7 @@ import {
   batchCreateGovernancePlans,
   batchCreateSubjectRecords,
   batchDeleteGovernancePlans,
+  batchDeleteStaffMembers,
   batchImportBeneficiaries,
   BeneficiaryInput,
   createBeneficiary,
@@ -137,6 +138,7 @@ import {
   DS_BRANCHES_8,
   getCombinedSubSections,
   getSectionLabel,
+  isBranchId,
   isSyntheticNicEmail,
   MATARA_GN_DIVISIONS,
   SERVICE_SECTIONS_16,
@@ -161,9 +163,15 @@ import { VoluntaryOrgsPanel } from './components/VoluntaryOrgsPanel';
 import { SheetsAndServerlessHub } from './components/SheetsAndServerlessHub';
 import { AccessControlPanel } from './components/AccessControlPanel';
 import { ConnectedAppsWorkspace } from './components/ConnectedAppsWorkspace';
+import { SocialServicesBranchView } from './components/SocialServicesBranchView';
+import {
+  ProvisionOfficerPayload,
+  StaffUpdatePayload,
+} from './components/BranchAccessManager';
 
 type ActiveView =
   | 'dashboard'
+  | 'social_services'
   | DashboardGovernanceView
   | 'leave_management'
   | 'personal_files'
@@ -626,8 +634,69 @@ function WorkspaceApp() {
     assignedSections.includes('14') ||
     assignedSubSections.includes('14c') ||
     assignedSections.includes('09');
+  const canAccessSocialServices =
+    isExecutiveOversight ||
+    assignedSections.length > 0 ||
+    (identity.staffProfile?.staffDivision || '').toLowerCase().includes('social') ||
+    (identity.staffProfile?.staffDivision || '').includes('සමාජ');
   const canAccessSheets = perms.canSyncSheets || isExecutiveOversight;
   const showAdminTab = identity.isSystemAdmin || identity.isSuperAdmin;
+
+  const handleUpdateStaff = async (
+    uid: string,
+    updates: StaffUpdatePayload & { adminReportChapters?: string[] }
+  ) => {
+    await updateStaffMember(uid, updates);
+    await logAuditAction({
+      user,
+      identity,
+      action: 'UPDATE_OFFICER_ACCESS',
+      targetType: 'staff',
+      targetId: uid,
+      details: `Updated officer permissions/sections`,
+    });
+    await loadWorkspaceData(identity);
+  };
+
+  const handleProvisionOfficer = async (params: ProvisionOfficerPayload) => {
+    const created = await createStaffEmailAccount(
+      params.email,
+      params.tempPassword,
+      params.displayName,
+      params.nic
+    );
+    await createStaffProfileByAdmin({
+      uid: created.uid,
+      email: created.email,
+      nic: params.nic,
+      authType: created.authType,
+      displayName: params.displayName,
+      designation: params.designation,
+      staffDivision: params.staffDivision,
+      photoURL: params.photoURL,
+      role: params.role,
+      assignedBranches: params.assignedBranches,
+      assignedSections: params.assignedSections,
+      assignedSubSections: params.assignedSubSections,
+      customOfficerSubjects: params.customOfficerSubjects,
+      adminReportChapters: params.adminReportChapters,
+      hrPlanBranches: params.hrPlanBranches,
+      canEditResourceProfile: params.canEditResourceProfile,
+      canCompileAdminReport: params.canCompileAdminReport,
+      canEditHrPlan: params.canEditHrPlan,
+      canManageOfficeOps: params.canManageOfficeOps,
+      canEnterPostMail: params.canEnterPostMail,
+    });
+    await logAuditAction({
+      user,
+      identity,
+      action: 'PROVISION_STAFF_ACCOUNT',
+      targetType: 'staff',
+      targetId: created.uid,
+      details: `Provisioned officer ${params.nic || created.email} (${params.role})`,
+    });
+    await loadWorkspaceData(identity);
+  };
 
   const currentAvatarUrl = identity.staffProfile?.photoURL || user.photoURL || '';
   const currentOfficerName =
@@ -868,11 +937,11 @@ function WorkspaceApp() {
           <span className="truncate">{APP_STRINGS.nav.dashboard[lang]}</span>
         </button>
 
-        {/* Core DS Branches (01–08) */}
-        {sidebarBranches.length > 0 && (
+        {/* Core DS Branches (01–09 incl. Social Services) */}
+        {(sidebarBranches.length > 0 || canAccessSocialServices) && (
           <>
             <div className="pt-3.5 pb-1 px-2 text-[10px] font-bold uppercase tracking-wider text-purple-200 dark:text-cyan-300/80">
-              {APP_STRINGS.nav.coreBranchesGroup[lang]} ({sidebarBranches.length})
+              {APP_STRINGS.nav.coreBranchesGroup[lang]} ({sidebarBranches.length + (canAccessSocialServices ? 1 : 0)})
             </div>
 
             {sidebarBranches.map((br) => {
@@ -951,6 +1020,42 @@ function WorkspaceApp() {
                 </div>
               );
             })}
+
+            {canAccessSocialServices && (
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveView('social_services');
+                  setMobileMenuOpen(false);
+                }}
+                className={`w-full flex items-center gap-2 text-left px-2.5 py-2 rounded-xl font-semibold min-w-0 cursor-pointer transition-colors ${
+                  activeView === 'social_services' ||
+                  (activeView === 'section' && !isBranchId(selectedSectionId)) ||
+                  activeView === 'registry' ||
+                  activeView === 'welfare' ||
+                  activeView === 'orgs'
+                    ? 'bg-white text-purple-900 font-bold dark:bg-purple-600 dark:text-white'
+                    : 'text-purple-50 hover:bg-white/15 dark:text-slate-100 dark:hover:bg-white/10'
+                }`}
+              >
+                <span
+                  className={`font-mono-tabular text-[10px] font-extrabold px-1.5 py-0.5 rounded-md shrink-0 ${
+                    activeView === 'social_services' ||
+                    (activeView === 'section' && !isBranchId(selectedSectionId)) ||
+                    activeView === 'registry' ||
+                    activeView === 'welfare' ||
+                    activeView === 'orgs'
+                      ? 'bg-purple-100 text-purple-900 dark:bg-white/25 dark:text-white'
+                      : 'bg-white/15 text-white border border-white/25 dark:bg-cyan-400/20 dark:text-cyan-200 dark:border-cyan-400/30'
+                  }`}
+                >
+                  09
+                </span>
+                <span className="truncate">
+                  {t(lang, 'සමාජ සේවා අංශය', 'Social Services', 'சமூக சேவைகள்')}
+                </span>
+              </button>
+            )}
           </>
         )}
 
@@ -1028,100 +1133,49 @@ function WorkspaceApp() {
           );
         })}
 
-        {/* Integrated Registries & Admin Tools (Social Services 16 sections are accessed from Main Dashboard cards) */}
-        <div className="pt-3.5 pb-1 px-2 text-[10px] font-bold uppercase tracking-wider text-purple-200 dark:text-cyan-300/80">
-          {APP_STRINGS.nav.adminToolsGroup[lang]}
-        </div>
+        {/* System Settings & Officer Access Control */}
+        {(canAccessSheets || showAdminTab) && (
+          <>
+            <div className="pt-3.5 pb-1 px-2 text-[10px] font-bold uppercase tracking-wider text-purple-200 dark:text-cyan-300/80">
+              {t(lang, 'පද්ධති කළමනාකරණය', 'System', 'அமைப்பு')}
+            </div>
 
-        {canAccessRegistry && (
-          <button
-            type="button"
-            onClick={() => {
-              setActiveView('registry');
-              setMobileMenuOpen(false);
-            }}
-            className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-semibold transition-colors cursor-pointer ${
-              activeView === 'registry'
-                ? 'bg-white text-purple-900 font-bold dark:bg-purple-600 dark:text-white'
-                : 'text-purple-50 hover:bg-white/15 dark:text-slate-100 dark:hover:bg-white/10'
-            }`}
-          >
-            <Users className="w-4 h-4 shrink-0" />
-            <span className="truncate">{APP_STRINGS.nav.registry[lang]}</span>
-          </button>
-        )}
+            {canAccessSheets && (
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveView('sheets');
+                  setMobileMenuOpen(false);
+                }}
+                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-semibold transition-colors cursor-pointer ${
+                  activeView === 'sheets'
+                    ? 'bg-white text-purple-900 font-bold dark:bg-purple-600 dark:text-white'
+                    : 'text-purple-50 hover:bg-white/15 dark:text-slate-100 dark:hover:bg-white/10'
+                }`}
+              >
+                <FileSpreadsheet className="w-4 h-4 shrink-0" />
+                <span className="truncate">{APP_STRINGS.nav.sheets[lang]}</span>
+              </button>
+            )}
 
-        {canAccessWelfare && (
-          <button
-            type="button"
-            onClick={() => {
-              setWelfareFilterCategory('all');
-              setActiveView('welfare');
-              setMobileMenuOpen(false);
-            }}
-            className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-semibold transition-colors cursor-pointer ${
-              activeView === 'welfare'
-                ? 'bg-white text-purple-900 font-bold dark:bg-purple-600 dark:text-white'
-                : 'text-purple-50 hover:bg-white/15 dark:text-slate-100 dark:hover:bg-white/10'
-            }`}
-          >
-            <HeartHandshake className="w-4 h-4 shrink-0" />
-            <span className="truncate">{APP_STRINGS.nav.welfare[lang]}</span>
-          </button>
-        )}
-
-        {canAccessOrgs && (
-          <button
-            type="button"
-            onClick={() => {
-              setActiveView('orgs');
-              setMobileMenuOpen(false);
-            }}
-            className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-semibold transition-colors cursor-pointer ${
-              activeView === 'orgs'
-                ? 'bg-white text-purple-900 font-bold dark:bg-purple-600 dark:text-white'
-                : 'text-purple-50 hover:bg-white/15 dark:text-slate-100 dark:hover:bg-white/10'
-            }`}
-          >
-            <Building2 className="w-4 h-4 shrink-0" />
-            <span className="truncate">{APP_STRINGS.nav.orgs[lang]}</span>
-          </button>
-        )}
-
-        {canAccessSheets && (
-          <button
-            type="button"
-            onClick={() => {
-              setActiveView('sheets');
-              setMobileMenuOpen(false);
-            }}
-            className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-semibold transition-colors cursor-pointer ${
-              activeView === 'sheets'
-                ? 'bg-white text-purple-900 font-bold dark:bg-purple-600 dark:text-white'
-                : 'text-purple-50 hover:bg-white/15 dark:text-slate-100 dark:hover:bg-white/10'
-            }`}
-          >
-            <FileSpreadsheet className="w-4 h-4 shrink-0" />
-            <span className="truncate">{APP_STRINGS.nav.sheets[lang]}</span>
-          </button>
-        )}
-
-        {showAdminTab && (
-          <button
-            type="button"
-            onClick={() => {
-              setActiveView('access');
-              setMobileMenuOpen(false);
-            }}
-            className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-semibold transition-colors cursor-pointer ${
-              activeView === 'access'
-                ? 'bg-white text-purple-900 font-bold dark:bg-purple-600 dark:text-white'
-                : 'text-purple-50 hover:bg-white/15 dark:text-slate-100 dark:hover:bg-white/10'
-            }`}
-          >
-            <Shield className="w-4 h-4 shrink-0" />
-            <span className="truncate">{APP_STRINGS.nav.access[lang]}</span>
-          </button>
+            {showAdminTab && (
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveView('access');
+                  setMobileMenuOpen(false);
+                }}
+                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-semibold transition-colors cursor-pointer ${
+                  activeView === 'access'
+                    ? 'bg-white text-purple-900 font-bold dark:bg-purple-600 dark:text-white'
+                    : 'text-purple-50 hover:bg-white/15 dark:text-slate-100 dark:hover:bg-white/10'
+                }`}
+              >
+                <Shield className="w-4 h-4 shrink-0" />
+                <span className="truncate">{APP_STRINGS.nav.access[lang]}</span>
+              </button>
+            )}
+          </>
         )}
       </nav>
     </div>
@@ -1305,6 +1359,30 @@ function WorkspaceApp() {
                 />
               )}
 
+              {activeView === 'social_services' && canAccessSocialServices && (
+                <SocialServicesBranchView
+                  assignedSections={assignedSections}
+                  assignedSubSections={assignedSubSections}
+                  isExecutiveOversight={isExecutiveOversight}
+                  canManageAccess={showAdminTab}
+                  canAccessRegistry={canAccessRegistry}
+                  canAccessWelfare={canAccessWelfare}
+                  canAccessOrgs={canAccessOrgs}
+                  schemas={sectionSchemas}
+                  records={subjectRecords}
+                  staffMembers={staffMembers}
+                  lang={lang}
+                  onOpenSection={(secId, subId) => navigateToSection(secId, subId)}
+                  onOpenLegacyView={(view) => {
+                    if (view === 'welfare') setWelfareFilterCategory('all');
+                    setActiveView(view);
+                    setMobileMenuOpen(false);
+                  }}
+                  onUpdateStaff={handleUpdateStaff}
+                  onProvisionOfficer={handleProvisionOfficer}
+                />
+              )}
+
               {activeView === 'admin_report' && (
                 <AdminReportWorkspace
                   chapters={adminReportChapters}
@@ -1312,6 +1390,7 @@ function WorkspaceApp() {
                   identity={identity}
                   currentUserUid={user.uid}
                   lang={lang}
+                  onUpdateStaff={showAdminTab ? handleUpdateStaff : undefined}
                   onSaveChapter={async (input) => {
                     const id = await saveAdminReportChapter(
                       input,
@@ -1354,9 +1433,11 @@ function WorkspaceApp() {
                   }
                   records={governancePlans}
                   sectionSchemas={sectionSchemas}
+                  staffMembers={staffMembers}
                   identity={identity}
                   currentUserUid={user.uid}
                   lang={lang}
+                  onUpdateStaff={showAdminTab ? handleUpdateStaff : undefined}
                   onSwitchModule={(nextMod) => {
                     if (
                       nextMod === 'hr_plan_cadre' ||
@@ -1448,8 +1529,10 @@ function WorkspaceApp() {
                 <ConnectedAppsWorkspace
                   mode={activeView}
                   config={externalAppsConfig}
-                  canConfigure={identity.isSystemAdmin || identity.isSuperAdmin}
+                  canConfigure={showAdminTab}
+                  staffMembers={staffMembers}
                   lang={lang}
+                  onUpdateStaff={showAdminTab ? handleUpdateStaff : undefined}
                   onSaveConfig={async (next) => {
                     await saveExternalAppsConfig(next, user);
                     setExternalAppsConfig({
@@ -1478,6 +1561,7 @@ function WorkspaceApp() {
                     !isExecutiveOversight &&
                     identity.effectiveRole !== 'section_head'
                   }
+                  canManageBranchAccess={showAdminTab}
                   schemas={sectionSchemas}
                   records={subjectRecords}
                   staffMembers={staffMembers}
@@ -1489,6 +1573,8 @@ function WorkspaceApp() {
                   lang={lang}
                   currentUserUid={user.uid}
                   currentUserName={currentOfficerName}
+                  onUpdateStaff={showAdminTab ? handleUpdateStaff : undefined}
+                  onProvisionOfficer={showAdminTab ? handleProvisionOfficer : undefined}
                   onSaveSchema={async (secId, subId, columns: SectionFieldDefinition[], meta) => {
                     await saveSectionSchema({
                       sectionId: secId,
@@ -1753,61 +1839,35 @@ function WorkspaceApp() {
                   superAdmins={superAdmins}
                   auditLogs={auditLogs}
                   lang={lang}
-                  onUpdateStaff={async (uid, updates) => {
-                    await updateStaffMember(uid, updates);
-                    await logAuditAction({
-                      user,
-                      identity,
-                      action: 'UPDATE_OFFICER_ACCESS',
-                      targetType: 'staff',
-                      targetId: uid,
-                      details: `Updated officer permissions/sections`,
-                    });
-                    await loadWorkspaceData(identity);
-                  }}
-                  onProvisionOfficer={async (params) => {
-                    const created = await createStaffEmailAccount(
-                      params.email,
-                      params.tempPassword,
-                      params.displayName,
-                      params.nic
-                    );
-                    await createStaffProfileByAdmin({
-                      uid: created.uid,
-                      email: created.email,
-                      nic: params.nic,
-                      authType: created.authType,
-                      displayName: params.displayName,
-                      designation: params.designation,
-                      staffDivision: params.staffDivision,
-                      photoURL: params.photoURL,
-                      role: params.role,
-                      assignedBranches: params.assignedBranches,
-                      assignedSections: params.assignedSections,
-                      assignedSubSections: params.assignedSubSections,
-                      customOfficerSubjects: params.customOfficerSubjects,
-                      adminReportChapters: params.adminReportChapters,
-                      canEditResourceProfile: params.canEditResourceProfile,
-                      canCompileAdminReport: params.canCompileAdminReport,
-                      canEditHrPlan: params.canEditHrPlan,
-                      canManageOfficeOps: params.canManageOfficeOps,
-                    });
-                    await logAuditAction({
-                      user,
-                      identity,
-                      action: 'PROVISION_STAFF_ACCOUNT',
-                      targetType: 'staff',
-                      targetId: created.uid,
-                      details: `Provisioned officer ${params.nic || created.email} (${params.role})`,
-                    });
-                    await loadWorkspaceData(identity);
-                  }}
+                  onUpdateStaff={handleUpdateStaff}
+                  onProvisionOfficer={handleProvisionOfficer}
                   onSendPasswordReset={async (staff) => {
                     await sendResetPasswordEmail(staff.email);
                   }}
                   onDeleteStaff={async (staff) => {
                     await deleteStaffMember(staff.uid);
                     await loadWorkspaceData(identity);
+                  }}
+                  onClearAllStaff={async () => {
+                    const superUids = new Set(superAdmins.map((sa) => sa.uid));
+                    const deletableUids = staffMembers
+                      .filter(
+                        (m) =>
+                          m.uid !== user.uid &&
+                          !superUids.has(m.uid)
+                      )
+                      .map((m) => m.uid);
+                    const deletedCount = await batchDeleteStaffMembers(deletableUids);
+                    await logAuditAction({
+                      user,
+                      identity,
+                      action: 'CLEAR_ALL_STAFF',
+                      targetType: 'staff',
+                      targetId: 'batch_clear_staff',
+                      details: `Cleared ${deletedCount} non-admin staff records for fresh bulk upload`,
+                    });
+                    await loadWorkspaceData(identity);
+                    return deletedCount;
                   }}
                   onHandoverSystemAdmin={async (targetStaff) => {
                     await handoverSystemAdminRole(targetStaff.uid, user.uid);

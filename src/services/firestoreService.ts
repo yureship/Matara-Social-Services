@@ -899,10 +899,12 @@ export async function createStaffProfileByAdmin(params: {
   assignedSubSections: SubSectionId[];
   customOfficerSubjects?: string[];
   adminReportChapters?: string[];
+  hrPlanBranches?: string[];
   canEditResourceProfile?: boolean;
   canCompileAdminReport?: boolean;
   canEditHrPlan?: boolean;
   canManageOfficeOps?: boolean;
+  canEnterPostMail?: boolean;
 }): Promise<void> {
   const path = `staff/${params.uid}`;
   const isExec =
@@ -914,7 +916,17 @@ export async function createStaffProfileByAdmin(params: {
     params.role === 'subject_officer' ||
     params.role === 'records_officer' ||
     params.role === 'section_head' ||
+    params.role === 'branch_staff_officer' ||
     params.role === 'officer';
+
+  // Enforce strict single-branch exclusivity for non-executive officers
+  const cleanBranches = Array.isArray(params.assignedBranches)
+    ? params.assignedBranches.filter(Boolean).slice(0, 1)
+    : [];
+  const hasCoreBranch = cleanBranches.length > 0;
+  const cleanHrBranches = Array.isArray(params.hrPlanBranches)
+    ? Array.from(new Set(params.hrPlanBranches.map((b) => clip(b, 16)).filter(Boolean))).slice(0, 10)
+    : [];
 
   try {
     await setDoc(doc(db, 'staff', params.uid), {
@@ -924,16 +936,20 @@ export async function createStaffProfileByAdmin(params: {
       authType: params.authType || 'nic_password',
       displayName: clip(params.displayName, 150),
       designation: clip(params.designation || 'Subject Officer', 120),
-      staffDivision: clip(params.staffDivision || 'පාලන අංශය (Administration Division)', 120),
+      staffDivision: clip(params.staffDivision || 'ආයතන අංශය (Establishments)', 120),
       photoURL: clip(params.photoURL, 15000),
       role: params.role,
-      assignedBranches: isExec
-        ? ALL_BRANCH_IDS
-        : Array.isArray(params.assignedBranches)
-        ? params.assignedBranches.slice(0, 8)
-        : [],
-      assignedSections: isExec ? ALL_SECTION_IDS : params.assignedSections.slice(0, 16),
-      assignedSubSections: isExec ? ALL_SUBSECTION_IDS : params.assignedSubSections.slice(0, 80),
+      assignedBranches: isExec ? ALL_BRANCH_IDS : cleanBranches,
+      assignedSections: isExec
+        ? ALL_SECTION_IDS
+        : hasCoreBranch
+        ? []
+        : params.assignedSections.slice(0, 16),
+      assignedSubSections: isExec
+        ? ALL_SUBSECTION_IDS
+        : hasCoreBranch
+        ? []
+        : params.assignedSubSections.slice(0, 80),
       customOfficerSubjects: Array.isArray(params.customOfficerSubjects)
         ? params.customOfficerSubjects.map((s) => clip(s, 120)).filter(Boolean).slice(0, 25)
         : [],
@@ -942,17 +958,25 @@ export async function createStaffProfileByAdmin(params: {
         : Array.isArray(params.adminReportChapters)
         ? params.adminReportChapters.slice(0, 16)
         : [],
+      hrPlanBranches: isExec ? [] : cleanHrBranches,
       status: 'active',
       canCreateBeneficiary: isOfficerEditor || isExec,
       canEditBeneficiary: isOfficerEditor || isExec,
       canDeleteBeneficiary: isOfficerEditor || isExec,
       canManageWelfare: isOfficerEditor || isExec,
-      canSyncSheets: params.role === 'section_head' || isExec,
+      canSyncSheets: params.role === 'section_head' || params.role === 'branch_staff_officer' || isExec,
       canExportData: true,
       canEditResourceProfile: Boolean(params.canEditResourceProfile ?? isExec),
       canCompileAdminReport: Boolean(params.canCompileAdminReport ?? isExec),
-      canEditHrPlan: Boolean(params.canEditHrPlan ?? (isExec || params.role === 'section_head')),
+      canEditHrPlan: Boolean(
+        params.canEditHrPlan ??
+          (isExec ||
+            params.role === 'section_head' ||
+            params.role === 'branch_staff_officer' ||
+            cleanHrBranches.length > 0)
+      ),
       canManageOfficeOps: Boolean(params.canManageOfficeOps ?? isExec),
+      canEnterPostMail: Boolean(params.canEnterPostMail ?? isExec),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -978,6 +1002,7 @@ export async function updateStaffMember(
       | 'assignedSubSections'
       | 'customOfficerSubjects'
       | 'adminReportChapters'
+      | 'hrPlanBranches'
       | 'status'
       | 'canCreateBeneficiary'
       | 'canEditBeneficiary'
@@ -989,12 +1014,19 @@ export async function updateStaffMember(
       | 'canCompileAdminReport'
       | 'canEditHrPlan'
       | 'canManageOfficeOps'
+      | 'canEnterPostMail'
     >
   >
 ): Promise<void> {
   const path = `staff/${uid}`;
   try {
     const cleanUpdates: Record<string, unknown> = { ...updates, updatedAt: serverTimestamp() };
+    const isExecRoleUpdate =
+      updates.role === 'system_admin' ||
+      updates.role === 'divisional_secretary' ||
+      updates.role === 'assistant_ds' ||
+      updates.role === 'administrative_officer';
+
     if (typeof updates.displayName === 'string') cleanUpdates.displayName = clip(updates.displayName, 150);
     if (typeof updates.designation === 'string') cleanUpdates.designation = clip(updates.designation, 120);
     if (typeof updates.staffDivision === 'string') {
@@ -1003,9 +1035,12 @@ export async function updateStaffMember(
     if (typeof updates.nic === 'string') cleanUpdates.nic = normalizeNic(updates.nic).slice(0, 20);
     if (typeof updates.photoURL === 'string') cleanUpdates.photoURL = clip(updates.photoURL, 15000);
     if (Array.isArray(updates.assignedBranches)) {
-      cleanUpdates.assignedBranches = Array.from(
+      const uniqueBranches = Array.from(
         new Set(updates.assignedBranches.map((b) => clip(b, 8)).filter(Boolean))
-      ).slice(0, 8);
+      );
+      cleanUpdates.assignedBranches = isExecRoleUpdate
+        ? uniqueBranches.slice(0, 8)
+        : uniqueBranches.slice(0, 1);
     }
     if (Array.isArray(updates.assignedSections)) {
       cleanUpdates.assignedSections = Array.from(
@@ -1027,9 +1062,34 @@ export async function updateStaffMember(
         new Set(updates.adminReportChapters.map((c) => clip(c, 8)).filter(Boolean))
       ).slice(0, 16);
     }
+    if (Array.isArray(updates.hrPlanBranches)) {
+      cleanUpdates.hrPlanBranches = Array.from(
+        new Set(updates.hrPlanBranches.map((b) => clip(b, 16)).filter(Boolean))
+      ).slice(0, 10);
+    }
     await updateDoc(doc(db, 'staff', uid), cleanUpdates);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function batchDeleteStaffMembers(uids: string[]): Promise<number> {
+  const uniqueUids = Array.from(new Set(uids.filter(Boolean)));
+  let deleted = 0;
+  try {
+    for (let i = 0; i < uniqueUids.length; i += 400) {
+      const chunk = uniqueUids.slice(i, i + 400);
+      const batch = writeBatch(db);
+      for (const uid of chunk) {
+        batch.delete(doc(db, 'staff', uid));
+      }
+      await batch.commit();
+      deleted += chunk.length;
+    }
+    return deleted;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, 'staff');
+    return deleted;
   }
 }
 

@@ -12,6 +12,7 @@ import {
   Printer,
   RotateCcw,
   Search,
+  ShieldCheck,
   Sparkles,
   Trash2,
   Upload,
@@ -20,6 +21,7 @@ import {
 } from 'lucide-react';
 import {
   AppLanguage,
+  BranchId,
   DynamicFieldType,
   SectionFieldDefinition,
   SectionSchema,
@@ -53,6 +55,11 @@ import {
 import { APP_STRINGS, t } from '../utils/i18n';
 import { ConfirmDialog } from './ConfirmDialog';
 import { SriLankaEmblem } from './SriLankaEmblem';
+import {
+  BranchAccessManager,
+  ProvisionOfficerPayload,
+  StaffUpdatePayload,
+} from './BranchAccessManager';
 
 export interface SaveSchemaMeta {
   subSectionTitle?: string;
@@ -66,6 +73,7 @@ interface SubjectSectionWorkspaceProps {
   assignedSubSections: SubSectionId[];
   isExecutiveOversight: boolean;
   isNormalOfficer?: boolean;
+  canManageBranchAccess?: boolean;
   schemas: Record<string, SectionSchema>;
   records: SubjectRecord[];
   staffMembers: StaffMember[];
@@ -89,6 +97,8 @@ interface SubjectSectionWorkspaceProps {
   onUpdateRecord: (id: string, input: Partial<SubjectRecordInput>) => Promise<void>;
   onDeleteRecord: (rec: SubjectRecord) => Promise<void>;
   onOpenLegacyLink?: (target: 'registry' | 'orgs' | 'sheets') => void;
+  onUpdateStaff?: (uid: string, updates: StaffUpdatePayload) => Promise<void>;
+  onProvisionOfficer?: (params: ProvisionOfficerPayload) => Promise<void>;
 }
 
 interface SheetColumnMapping {
@@ -200,6 +210,7 @@ export const SubjectSectionWorkspace: React.FC<SubjectSectionWorkspaceProps> = (
   assignedSubSections,
   isExecutiveOversight,
   isNormalOfficer = false,
+  canManageBranchAccess = false,
   schemas,
   records,
   staffMembers,
@@ -218,8 +229,17 @@ export const SubjectSectionWorkspace: React.FC<SubjectSectionWorkspaceProps> = (
   onUpdateRecord,
   onDeleteRecord,
   onOpenLegacyLink,
+  onUpdateStaff,
+  onProvisionOfficer,
 }) => {
   const sectionDef = useMemo(() => getSectionById(sectionId), [sectionId]);
+  const [showBranchAccess, setShowBranchAccess] = useState(false);
+  useEffect(() => {
+    setShowBranchAccess(false);
+  }, [sectionId]);
+  const showBranchAccessButton = Boolean(
+    isBranchId(sectionId) && canManageBranchAccess && onUpdateStaff && onProvisionOfficer
+  );
 
   const combinedSubSections: CombinedSubSectionItem[] = useMemo(
     () => getCombinedSubSections(sectionId, schemas, lang),
@@ -1183,11 +1203,33 @@ export const SubjectSectionWorkspace: React.FC<SubjectSectionWorkspaceProps> = (
               </label>
             )}
 
+            {showBranchAccessButton && (
+              <button
+                type="button"
+                onClick={() => setShowBranchAccess((prev) => !prev)}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+                  showBranchAccess
+                    ? 'bg-purple-800 text-white'
+                    : 'bg-purple-700 hover:bg-purple-800 text-white'
+                }`}
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>
+                  {t(
+                    lang,
+                    'නිලධාරීන්, Excel Bulk Upload & අංශ ප්‍රධානී',
+                    'Staff, Bulk Upload & Heads',
+                    'உத்தியோகத்தர் & அணுகல்'
+                  )}
+                </span>
+              </button>
+            )}
+
             {canCreate && (
               <button
                 type="button"
                 onClick={() => openNewEntryModal('')}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-900 dark:bg-emerald-600 hover:bg-emerald-800 dark:hover:bg-emerald-500 text-white text-xs font-semibold transition-colors shadow-sm"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-900 dark:bg-emerald-600 hover:bg-emerald-800 dark:hover:bg-emerald-500 text-white text-xs font-semibold transition-colors shadow-sm cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>{t(lang, 'නව දත්තයක් එක් කරන්න', 'Add Record', 'புதிய பதிவு')}</span>
@@ -1195,6 +1237,20 @@ export const SubjectSectionWorkspace: React.FC<SubjectSectionWorkspaceProps> = (
             )}
           </div>
         </div>
+
+        {showBranchAccessButton && showBranchAccess && onUpdateStaff && onProvisionOfficer && (
+          <div className="mt-4 pt-4 border-t border-slate-900/10 dark:border-white/10">
+            <BranchAccessManager
+              mode="branch"
+              branchId={sectionId as BranchId}
+              branchLabel={activeSectionTitle}
+              staffMembers={staffMembers}
+              lang={lang}
+              onUpdateStaff={onUpdateStaff}
+              onProvisionOfficer={onProvisionOfficer}
+            />
+          </div>
+        )}
 
         {/* Manual New Sub-Section Creator with Custom Fields Builder */}
         {showNewSubModal && canCreate && (

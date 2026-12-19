@@ -633,6 +633,11 @@ export const STAFF_ROLE_LABELS: Record<
     en: 'Section Head',
     ta: 'பிரிவுத் தலைவர் (Section Head)',
   },
+  branch_staff_officer: {
+    si: 'මාණ්ඩලික නිලධාරී (Staff Grade Officer)',
+    en: 'Branch Staff Officer',
+    ta: 'பதவி நிலை உத்தியோகத்தர் (Staff Officer)',
+  },
   administrative_officer: {
     si: 'පරිපාලන නිලධාරී (Administrative Officer)',
     en: 'Administrative Officer (AO)',
@@ -659,6 +664,28 @@ export const STAFF_ROLE_LABELS: Record<
     ta: 'பிரதான நிர்வாகி (Super Admin)',
   },
 };
+
+export const COMMON_DEFAULT_TEMP_PASSWORD = 'Matara@2026';
+
+export const DS_BRANCH_AND_SOCIAL_OPTIONS: Array<{
+  key: string;
+  labelSi: string;
+  labelEn: string;
+  divisionName: string;
+}> = [
+  ...DS_BRANCHES_8.map((b) => ({
+    key: b.id,
+    labelSi: b.labelSi,
+    labelEn: b.labelEn,
+    divisionName: `${b.shortSi} (${b.shortEn})`,
+  })),
+  {
+    key: 'SOCIAL',
+    labelSi: '09. සමාජ සේවා අංශය',
+    labelEn: '09. Social Services',
+    divisionName: 'සමාජ සේවා අංශය (Social Services Division)',
+  },
+];
 
 export const DS_DIVISIONS: string[] = [
   'ආයතන අංශය (Establishments)',

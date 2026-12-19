@@ -92,12 +92,28 @@ service cloud.firestore {
         isActiveStaff() && (
           (moduleId == 'resource_profile' && staffDoc().get('canEditResourceProfile', false) == true) ||
           (moduleId in ['hr_plan_cadre', 'hr_plan_3d_gap', 'hr_plan_priority'] &&
-            (staffDoc().role == 'section_head' || staffDoc().get('canEditHrPlan', false) == true)) ||
-          (moduleId in ['post_mail', 'inventory', 'maintenance'] &&
-            (staffDoc().get('canManageOfficeOps', false) == true || staffDoc().role in ['section_head', 'records_officer'])) ||
+            (staffDoc().role in ['section_head', 'branch_staff_officer'] ||
+              staffDoc().get('canEditHrPlan', false) == true ||
+              staffDoc().get('hrPlanBranches', []).size() > 0)) ||
+          (moduleId == 'post_mail' &&
+            (staffDoc().get('canEnterPostMail', false) == true ||
+              staffDoc().get('canManageOfficeOps', false) == true ||
+              staffDoc().role in ['section_head', 'branch_staff_officer', 'records_officer'])) ||
+          (moduleId in ['inventory', 'maintenance'] &&
+            (staffDoc().get('canManageOfficeOps', false) == true ||
+              staffDoc().role in ['section_head', 'branch_staff_officer', 'records_officer'])) ||
           (moduleId in ['action_plan', 'strategic_plan', 'activity_plan', 'procurement_plan'])
         )
       );
+    }
+
+    function canActOnRoutedMail(data) {
+      return isActiveStaff() &&
+        data.moduleId == 'post_mail' && (
+          data.fields.get('routedOfficerUid', '') == request.auth.uid ||
+          (data.fields.get('routedBranch', '') in staffDoc().get('assignedBranches', [])) ||
+          (data.fields.get('routedBranch', '') == 'SOCIAL' && staffDoc().get('assignedSections', []).size() > 0)
+        );
     }
 
     // --- Entity Validation Blueprints ---
@@ -120,10 +136,10 @@ service cloud.firestore {
         data.keys().hasOnly([
           'uid', 'email', 'nic', 'authType', 'displayName', 'designation', 'staffDivision', 'photoURL',
           'role', 'assignedBranches', 'assignedSections', 'assignedSubSections', 'customOfficerSubjects',
-          'adminReportChapters', 'status',
+          'adminReportChapters', 'hrPlanBranches', 'status',
           'canCreateBeneficiary', 'canEditBeneficiary', 'canDeleteBeneficiary',
           'canManageWelfare', 'canSyncSheets', 'canExportData',
-          'canEditResourceProfile', 'canCompileAdminReport', 'canEditHrPlan', 'canManageOfficeOps',
+          'canEditResourceProfile', 'canCompileAdminReport', 'canEditHrPlan', 'canManageOfficeOps', 'canEnterPostMail',
           'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.uid) &&
@@ -135,7 +151,7 @@ service cloud.firestore {
         (!('staffDivision' in data) || (data.staffDivision is string && data.staffDivision.size() <= 120)) &&
         (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 15000)) &&
         data.role in [
-          'officer', 'subject_officer', 'records_officer', 'section_head',
+          'officer', 'subject_officer', 'records_officer', 'section_head', 'branch_staff_officer',
           'administrative_officer', 'divisional_secretary', 'assistant_ds', 'system_admin'
         ] &&
         (!('assignedBranches' in data) || (
@@ -163,6 +179,11 @@ service cloud.firestore {
           data.adminReportChapters.size() <= 16 &&
           (data.adminReportChapters.size() == 0 || (data.adminReportChapters[0] is string && data.adminReportChapters[0].size() <= 8))
         )) &&
+        (!('hrPlanBranches' in data) || (
+          data.hrPlanBranches is list &&
+          data.hrPlanBranches.size() <= 10 &&
+          (data.hrPlanBranches.size() == 0 || (data.hrPlanBranches[0] is string && data.hrPlanBranches[0].size() <= 16))
+        )) &&
         data.status in ['pending', 'active', 'suspended'] &&
         data.canCreateBeneficiary is bool &&
         data.canEditBeneficiary is bool &&
@@ -174,6 +195,7 @@ service cloud.firestore {
         (!('canCompileAdminReport' in data) || data.canCompileAdminReport is bool) &&
         (!('canEditHrPlan' in data) || data.canEditHrPlan is bool) &&
         (!('canManageOfficeOps' in data) || data.canManageOfficeOps is bool) &&
+        (!('canEnterPostMail' in data) || data.canEnterPostMail is bool) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -405,7 +427,7 @@ service cloud.firestore {
         data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 200 &&
         data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 150 &&
         data.actorRole in [
-          'officer', 'subject_officer', 'records_officer', 'section_head',
+          'officer', 'subject_officer', 'records_officer', 'section_head', 'branch_staff_officer',
           'administrative_officer', 'divisional_secretary', 'assistant_ds', 'system_admin', 'super_admin'
         ] &&
         data.actorTier in ['staff', 'super_admin'] &&
@@ -551,6 +573,7 @@ service cloud.firestore {
             (!('assignedSections' in incoming()) || incoming().assignedSections.size() == 0) &&
             (!('assignedSubSections' in incoming()) || incoming().assignedSubSections.size() == 0) &&
             (!('customOfficerSubjects' in incoming()) || incoming().customOfficerSubjects.size() == 0) &&
+            (!('hrPlanBranches' in incoming()) || incoming().hrPlanBranches.size() == 0) &&
             incoming().canCreateBeneficiary == false &&
             incoming().canEditBeneficiary == false &&
             incoming().canDeleteBeneficiary == false &&
@@ -560,7 +583,8 @@ service cloud.firestore {
             (!('canEditResourceProfile' in incoming()) || incoming().canEditResourceProfile == false) &&
             (!('canCompileAdminReport' in incoming()) || incoming().canCompileAdminReport == false) &&
             (!('canEditHrPlan' in incoming()) || incoming().canEditHrPlan == false) &&
-            (!('canManageOfficeOps' in incoming()) || incoming().canManageOfficeOps == false)
+            (!('canManageOfficeOps' in incoming()) || incoming().canManageOfficeOps == false) &&
+            (!('canEnterPostMail' in incoming()) || incoming().canEnterPostMail == false)
           ) ||
           isSystemAdmin() ||
           isSuperAdmin()
@@ -576,10 +600,10 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly([
               'displayName', 'designation', 'staffDivision', 'nic', 'authType', 'photoURL',
               'role', 'assignedBranches', 'assignedSections', 'assignedSubSections', 'customOfficerSubjects',
-              'adminReportChapters', 'status',
+              'adminReportChapters', 'hrPlanBranches', 'status',
               'canCreateBeneficiary', 'canEditBeneficiary', 'canDeleteBeneficiary',
               'canManageWelfare', 'canSyncSheets', 'canExportData',
-              'canEditResourceProfile', 'canCompileAdminReport', 'canEditHrPlan', 'canManageOfficeOps',
+              'canEditResourceProfile', 'canCompileAdminReport', 'canEditHrPlan', 'canManageOfficeOps', 'canEnterPostMail',
               'updatedAt'
             ])
           ) ||
@@ -808,7 +832,7 @@ service cloud.firestore {
             isActiveStaff() &&
             incoming().actorTier == 'staff' &&
             incoming().actorRole in [
-              'officer', 'subject_officer', 'records_officer', 'section_head',
+              'officer', 'subject_officer', 'records_officer', 'section_head', 'branch_staff_officer',
               'administrative_officer', 'divisional_secretary', 'assistant_ds', 'system_admin'
             ]
           )
@@ -857,17 +881,26 @@ service cloud.firestore {
 
       allow update: if isValidId(planId) &&
         isValidGovernancePlan(incoming()) &&
-        (canWriteGovernanceModule(existing().moduleId) || (isActiveStaff() && existing().submittedByUid == request.auth.uid)) &&
         incoming().moduleId == existing().moduleId &&
         incoming().submittedByUid == existing().submittedByUid &&
         incoming().submittedByName == existing().submittedByName &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedByUid == request.auth.uid &&
-        incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'subCategory', 'planYear', 'divisionName', 'titleOrItem', 'fields',
-          'status', 'submittedByDesignation', 'updatedByUid', 'updatedAt'
-        ]);
+        incoming().updatedAt == request.time && (
+          (
+            (canWriteGovernanceModule(existing().moduleId) || (isActiveStaff() && existing().submittedByUid == request.auth.uid)) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'subCategory', 'planYear', 'divisionName', 'titleOrItem', 'fields',
+              'status', 'submittedByDesignation', 'updatedByUid', 'updatedAt'
+            ])
+          ) ||
+          (
+            canActOnRoutedMail(existing()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'fields', 'status', 'updatedByUid', 'updatedAt'
+            ])
+          )
+        );
 
       allow delete: if isValidId(planId) && (
         isSuperAdmin() ||

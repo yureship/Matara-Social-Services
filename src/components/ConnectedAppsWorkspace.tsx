@@ -9,14 +9,18 @@ import {
   Link2,
   MonitorPlay,
   Settings2,
+  ShieldCheck,
 } from 'lucide-react';
-import { AppLanguage, ExternalAppsConfig } from '../types';
+import { AppLanguage, ExternalAppsConfig, StaffMember } from '../types';
 import { t } from '../utils/i18n';
+import { StaffUpdatePayload } from './BranchAccessManager';
+import { ModuleAccessModal } from './ModuleAccessModal';
 
 interface ConnectedAppsWorkspaceProps {
   mode: 'leave_management' | 'personal_files';
   config: ExternalAppsConfig;
   canConfigure: boolean;
+  staffMembers?: StaffMember[];
   lang: AppLanguage;
   onSaveConfig: (
     next: Pick<
@@ -24,6 +28,7 @@ interface ConnectedAppsWorkspaceProps {
       'leaveAppUrl' | 'leaveAppLabel' | 'personalFilesAppUrl' | 'personalFilesAppLabel'
     >
   ) => Promise<void>;
+  onUpdateStaff?: (uid: string, updates: StaffUpdatePayload) => Promise<void>;
 }
 
 function isSafeHttpsUrl(raw: string): boolean {
@@ -41,8 +46,10 @@ export const ConnectedAppsWorkspace: React.FC<ConnectedAppsWorkspaceProps> = ({
   mode,
   config,
   canConfigure,
+  staffMembers,
   lang,
   onSaveConfig,
+  onUpdateStaff,
 }) => {
   const isLeave = mode === 'leave_management';
   const activeUrl = (isLeave ? config.leaveAppUrl : config.personalFilesAppUrl).trim();
@@ -52,6 +59,7 @@ export const ConnectedAppsWorkspace: React.FC<ConnectedAppsWorkspaceProps> = ({
 
   const [showEmbed, setShowEmbed] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [showAccessModal, setShowAccessModal] = useState(false);
   const [leaveUrlDraft, setLeaveUrlDraft] = useState(config.leaveAppUrl || '');
   const [leaveLabelDraft, setLeaveLabelDraft] = useState(config.leaveAppLabel || 'Leave Management App');
   const [personalUrlDraft, setPersonalUrlDraft] = useState(config.personalFilesAppUrl || '');
@@ -150,6 +158,16 @@ export const ConnectedAppsWorkspace: React.FC<ConnectedAppsWorkspaceProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {canConfigure && staffMembers && onUpdateStaff && (
+            <button
+              type="button"
+              onClick={() => setShowAccessModal(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-purple-700 hover:bg-purple-800 text-xs font-semibold text-white cursor-pointer"
+            >
+              <ShieldCheck className="w-4 h-4" />
+              <span>{t(lang, 'නිලධාරී ප්‍රවේශය', 'Officer Access', 'அதிகாரி அணுகல்')}</span>
+            </button>
+          )}
           {canConfigure && (
             <button
               type="button"
@@ -394,6 +412,22 @@ export const ConnectedAppsWorkspace: React.FC<ConnectedAppsWorkspaceProps> = ({
             </ol>
           </div>
         </div>
+      )}
+
+      {canConfigure && staffMembers && onUpdateStaff && (
+        <ModuleAccessModal
+          open={showAccessModal}
+          onClose={() => setShowAccessModal(false)}
+          scope="connected_apps"
+          moduleTitle={
+            isLeave
+              ? t(lang, 'නිවාඩු කළමනාකරණය (Leave Management)', 'Leave Management System', 'விடுமுறை முகாமைத்துவம்')
+              : t(lang, 'පුද්ගලික ලිපිගොනු (Personal Files)', 'Personal Files Management', 'தனிப்பட்ட கோப்புகள்')
+          }
+          staffMembers={staffMembers}
+          lang={lang}
+          onUpdateStaff={onUpdateStaff}
+        />
       )}
     </div>
   );

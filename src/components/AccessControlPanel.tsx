@@ -6,6 +6,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Crown,
   Download,
   EyeOff,
   FileSpreadsheet,
@@ -36,6 +37,8 @@ import {
   ALL_SECTION_IDS,
   ALL_SUBSECTION_IDS,
   BOOTSTRAP_SUPER_ADMIN_EMAIL,
+  COMMON_DEFAULT_TEMP_PASSWORD,
+  DS_BRANCH_AND_SOCIAL_OPTIONS,
   DS_BRANCHES_8,
   DS_DIVISIONS,
   isExecutiveRole,
@@ -81,6 +84,7 @@ interface AccessControlPanelProps {
         | 'assignedSubSections'
         | 'customOfficerSubjects'
         | 'adminReportChapters'
+        | 'hrPlanBranches'
         | 'status'
         | 'canCreateBeneficiary'
         | 'canEditBeneficiary'
@@ -92,6 +96,7 @@ interface AccessControlPanelProps {
         | 'canCompileAdminReport'
         | 'canEditHrPlan'
         | 'canManageOfficeOps'
+        | 'canEnterPostMail'
       >
     >
   ) => Promise<void>;
@@ -109,13 +114,16 @@ interface AccessControlPanelProps {
     assignedSubSections: SubSectionId[];
     customOfficerSubjects?: string[];
     adminReportChapters?: string[];
+    hrPlanBranches?: string[];
     canEditResourceProfile?: boolean;
     canCompileAdminReport?: boolean;
     canEditHrPlan?: boolean;
     canManageOfficeOps?: boolean;
+    canEnterPostMail?: boolean;
   }) => Promise<void>;
   onSendPasswordReset: (staff: StaffMember) => Promise<void>;
   onDeleteStaff: (staff: StaffMember) => Promise<void>;
+  onClearAllStaff?: () => Promise<number>;
   onHandoverSystemAdmin?: (targetStaff: StaffMember) => Promise<void>;
   onAddSuperAdmin: (uid: string, email: string, displayName: string) => Promise<void>;
   onRemoveSuperAdmin: (record: SuperAdminRecord) => Promise<void>;
@@ -124,6 +132,7 @@ interface AccessControlPanelProps {
 const ASSIGNABLE_ROLES: StaffRole[] = [
   'subject_officer',
   'records_officer',
+  'branch_staff_officer',
   'section_head',
   'administrative_officer',
   'assistant_ds',
@@ -141,6 +150,7 @@ interface ParsedBulkStaffRow {
   role: StaffRole;
   assignedBranches: BranchId[];
   assignedSections: SectionId[];
+  assignedSubSections: SubSectionId[];
   customOfficerSubjects: string[];
 }
 
@@ -155,13 +165,25 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
   onProvisionOfficer,
   onSendPasswordReset,
   onDeleteStaff,
+  onClearAllStaff,
   onHandoverSystemAdmin,
   onAddSuperAdmin,
   onRemoveSuperAdmin,
 }) => {
-  const [subTab, setSubTab] = useState<'officers' | 'logs' | 'super'>('officers');
+  const [subTab, setSubTab] = useState<'officers' | 'executives' | 'heads' | 'logs' | 'super'>('officers');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // Executive ("All Staff") quick-add form
+  const [execNic, setExecNic] = useState('');
+  const [execEmail, setExecEmail] = useState('');
+  const [execName, setExecName] = useState('');
+  const [execRole, setExecRole] = useState<'divisional_secretary' | 'assistant_ds' | 'administrative_officer'>('divisional_secretary');
+  const [execPassword, setExecPassword] = useState(COMMON_DEFAULT_TEMP_PASSWORD);
+  const [creatingExec, setCreatingExec] = useState(false);
+
+  // Section Head nomination search per branch
+  const [headSearchByBranch, setHeadSearchByBranch] = useState<Record<string, string>>({});
 
   // Edit officer profile (Name, Designation, Division, NIC, Photo)
   const [editingProfileUid, setEditingProfileUid] = useState<string | null>(null);
@@ -179,15 +201,15 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [newNic, setNewNic] = useState('');
   const [newEmail, setNewEmail] = useState('');
-  const [newPassword, setNewPassword] = useState('');
+  const [newPassword, setNewPassword] = useState(COMMON_DEFAULT_TEMP_PASSWORD);
   const [newName, setNewName] = useState('');
   const [newDesignation, setNewDesignation] = useState('විෂය නිලධාරී (Subject Officer)');
   const [newDivision, setNewDivision] = useState<string>(DS_DIVISIONS[0]);
   const [newPhoto, setNewPhoto] = useState('');
   const [newRole, setNewRole] = useState<StaffRole>('subject_officer');
-  const [newBranches, setNewBranches] = useState<BranchId[]>([]);
-  const [newSections, setNewSections] = useState<SectionId[]>(['14']);
-  const [newSubSections, setNewSubSections] = useState<SubSectionId[]>(['14a']);
+  const [newBranches, setNewBranches] = useState<BranchId[]>(['B01']);
+  const [newSections, setNewSections] = useState<SectionId[]>([]);
+  const [newSubSections, setNewSubSections] = useState<SubSectionId[]>([]);
   const [newCustomSubjects, setNewCustomSubjects] = useState<string[]>([]);
   const [newSubjectInput, setNewSubjectInput] = useState('');
   const [creating, setCreating] = useState(false);
@@ -408,8 +430,10 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
         : Array.from(new Set([...currentSubs, ...secSubIds]));
 
       await onUpdateStaff(staff.uid, {
+        assignedBranches: [],
         assignedSections: nextSections,
         assignedSubSections: nextSubs,
+        staffDivision: 'සමාජ සේවා අංශය (Social Services Division)',
       });
     } finally {
       setBusyId(null);
@@ -419,11 +443,16 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
   const handleToggleBranch = async (staff: StaffMember, branchId: BranchId) => {
     setBusyId(staff.uid);
     try {
+      // Strict single-branch exclusivity: selecting a branch replaces previous branch and clears Social Services
       const current = Array.isArray(staff.assignedBranches) ? staff.assignedBranches : [];
-      const next = current.includes(branchId)
-        ? current.filter((b) => b !== branchId)
-        : [...current, branchId];
-      await onUpdateStaff(staff.uid, { assignedBranches: next });
+      const brDef = DS_BRANCHES_8.find((b) => b.id === branchId);
+      const isAlreadyOnlyThis = current.length === 1 && current[0] === branchId;
+      await onUpdateStaff(staff.uid, {
+        assignedBranches: isAlreadyOnlyThis ? [] : [branchId],
+        assignedSections: [],
+        assignedSubSections: [],
+        ...(brDef && !isAlreadyOnlyThis ? { staffDivision: `${brDef.shortSi} (${brDef.shortEn})` } : {}),
+      });
     } finally {
       setBusyId(null);
     }
@@ -555,18 +584,18 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
         staffDivision: newDivision,
         photoURL: newPhoto.trim(),
         role: newRole,
-        assignedBranches: execFlag ? ALL_BRANCH_IDS : newBranches,
-        assignedSections: execFlag ? ALL_SECTION_IDS : newSections,
-        assignedSubSections: execFlag ? ALL_SUBSECTION_IDS : newSubSections,
+        assignedBranches: execFlag ? ALL_BRANCH_IDS : newBranches.slice(0, 1),
+        assignedSections: execFlag ? ALL_SECTION_IDS : newBranches.length > 0 ? [] : newSections,
+        assignedSubSections: execFlag ? ALL_SUBSECTION_IDS : newBranches.length > 0 ? [] : newSubSections,
         customOfficerSubjects: newCustomSubjects,
         canEditResourceProfile: execFlag,
         canCompileAdminReport: execFlag,
-        canEditHrPlan: execFlag || newRole === 'section_head',
+        canEditHrPlan: execFlag || newRole === 'section_head' || newRole === 'branch_staff_officer',
         canManageOfficeOps: execFlag,
       });
       setNewNic('');
       setNewEmail('');
-      setNewPassword('');
+      setNewPassword(COMMON_DEFAULT_TEMP_PASSWORD);
       setNewName('');
       setNewPhoto('');
       setNewCustomSubjects([]);
@@ -633,7 +662,17 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
     if (low === 'administrative_officer' || low.includes('administrative officer') || low === 'ao' || low.includes('පරිපාලන නිලධාරී')) {
       return 'administrative_officer';
     }
-    if (low === 'section_head' || low.includes('head') || low.includes('අංශ ප්‍රධානී')) return 'section_head';
+    if (low === 'section_head' || low.includes('section head') || low.includes('අංශ ප්‍රධාන')) return 'section_head';
+    if (
+      low === 'branch_staff_officer' ||
+      low.includes('staff officer') ||
+      low.includes('මාණ්ඩලික') ||
+      low.includes('accountant') ||
+      low.includes('deputy') ||
+      low.includes('assistant director')
+    ) {
+      return 'branch_staff_officer';
+    }
     if (low === 'records_officer' || low.includes('records') || low.includes('ලේඛන')) return 'records_officer';
     return 'subject_officer';
   };
@@ -686,6 +725,7 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
             role,
             assignedBranches: mappedDiv.branches,
             assignedSections: secParts.length > 0 ? secParts : mappedDiv.sections,
+            assignedSubSections: mappedDiv.subSections,
             customOfficerSubjects: mappedDiv.defaultSubjects,
           };
         })
@@ -736,13 +776,13 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
           designation: row.designation,
           staffDivision: row.staffDivision,
           role: row.role,
-          assignedBranches: execFlag ? ALL_BRANCH_IDS : row.assignedBranches,
-          assignedSections: execFlag ? ALL_SECTION_IDS : row.assignedSections,
-          assignedSubSections: execFlag ? ALL_SUBSECTION_IDS : [],
+          assignedBranches: execFlag ? ALL_BRANCH_IDS : row.assignedBranches.slice(0, 1),
+          assignedSections: execFlag ? ALL_SECTION_IDS : row.assignedBranches.length > 0 ? [] : row.assignedSections,
+          assignedSubSections: execFlag ? ALL_SUBSECTION_IDS : row.assignedBranches.length > 0 ? [] : row.assignedSubSections,
           customOfficerSubjects: row.customOfficerSubjects,
           canEditResourceProfile: execFlag,
           canCompileAdminReport: execFlag,
-          canEditHrPlan: execFlag || row.role === 'section_head',
+          canEditHrPlan: execFlag || row.role === 'section_head' || row.role === 'branch_staff_officer',
           canManageOfficeOps: execFlag,
         });
         created++;
@@ -950,7 +990,7 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
           <button
             type="button"
             onClick={() => setSubTab('officers')}
-            className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors ${
+            className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
               subTab === 'officers'
                 ? 'bg-emerald-900 dark:bg-emerald-600 text-white'
                 : 'bg-white/75 dark:bg-emerald-950/75 text-emerald-900 dark:text-emerald-100 border border-emerald-900/10'
@@ -960,8 +1000,32 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
           </button>
           <button
             type="button"
+            onClick={() => setSubTab('executives')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
+              subTab === 'executives'
+                ? 'bg-indigo-700 text-white'
+                : 'bg-indigo-50 dark:bg-indigo-950/70 text-indigo-900 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-700'
+            }`}
+          >
+            <Building2 className="w-3.5 h-3.5" />
+            <span>{t(lang, 'සියලුම අංශ (All Staff)', 'All Staff (Executives)', 'அனைத்துப் பிரிவுகள்')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('heads')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
+              subTab === 'heads'
+                ? 'bg-amber-600 text-white'
+                : 'bg-amber-50 dark:bg-amber-950/70 text-amber-900 dark:text-amber-200 border border-amber-200 dark:border-amber-700'
+            }`}
+          >
+            <Crown className="w-3.5 h-3.5" />
+            <span>{t(lang, 'අංශ ප්‍රධානීන්', 'Section Heads', 'பிரிவுத் தலைவர்கள்')}</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setSubTab('logs')}
-            className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors ${
+            className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
               subTab === 'logs'
                 ? 'bg-emerald-900 dark:bg-emerald-600 text-white'
                 : 'bg-white/75 dark:bg-emerald-950/75 text-emerald-900 dark:text-emerald-100 border border-emerald-900/10'
@@ -973,7 +1037,7 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
             <button
               type="button"
               onClick={() => setSubTab('super')}
-              className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors inline-flex items-center gap-1.5 ${
+              className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
                 subTab === 'super'
                   ? 'bg-amber-700 text-white'
                   : 'bg-amber-50 dark:bg-amber-950/70 text-amber-900 dark:text-amber-200 border border-amber-200 dark:border-amber-700'
@@ -1014,10 +1078,49 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
               )}
             </p>
             <div className="flex flex-wrap items-center gap-2">
+              {onClearAllStaff && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setConfirmState({
+                      title: t(
+                        lang,
+                        'සියලුම නිලධාරී තොරතුරු ඉවත් කරන්නද?',
+                        'Clear All Non-Admin Staff Profiles?',
+                        'அனைத்து உத்தியோகத்தர் விவரங்களையும் நீக்கவா?'
+                      ),
+                      message: t(
+                        lang,
+                        'ඔබගේ ගිණුම සහ Super Admin ගිණුම් හැර අනෙකුත් සියලුම නිලධාරී තොරතුරු Firestore දත්ත ගබඩාවෙන් ඉවත් කෙරේ. ඉන්පසු අලුතින් Excel Bulk Upload මගින් නිලධාරීන් පිරිසිදුව ඇතුළත් කළ හැක. (පවතින Auth Login ගිණුම් මකන්නේ නැත — නව/වෙනත් NIC ඇති විට කෙළින්ම සාදනු ලැබේ.)',
+                        'This deletes all non-admin staff records from Firestore (keeping your login and Super Admins safe) so you can cleanly bulk-upload fresh staff per branch.',
+                        'தங்களின் கணக்கைத் தவிர மற்ற உத்தியோகத்தர் பதிவுகள் நீக்கப்படும்.'
+                      ),
+                      confirmLabel: t(lang, 'ඔව්, සියල්ල ඉවත් කරන්න', 'Yes, Clear All Staff', 'ஆம், நீக்கு'),
+                      variant: 'danger',
+                      onConfirm: async () => {
+                        const count = await onClearAllStaff();
+                        setToast({
+                          type: 'ok',
+                          text: t(
+                            lang,
+                            `නිලධාරී තොරතුරු ${count}ක් ඉවත් කරන ලදී. දැන් අලුතින් Excel Bulk Upload කළ හැක.`,
+                            `Cleared ${count} staff records. You can now bulk upload fresh staff rosters.`,
+                            `${count} பதிவுகள் நீக்கப்பட்டன.`
+                          ),
+                        });
+                      },
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/70 border border-rose-300 dark:border-rose-700 text-rose-800 dark:text-rose-200 text-xs font-bold hover:bg-rose-100 cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span>{t(lang, 'සියලු නිලධාරීන් ඉවත් කරන්න', 'Clear All Staff', 'அனைத்தையும் நீக்கு')}</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setShowBulkImport((v) => !v)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white dark:bg-emerald-950/75 border border-emerald-900/20 dark:border-emerald-400/25 text-emerald-950 dark:text-emerald-100 text-xs font-semibold hover:bg-emerald-50 transition-colors"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white dark:bg-emerald-950/75 border border-emerald-900/20 dark:border-emerald-400/25 text-emerald-950 dark:text-emerald-100 text-xs font-semibold hover:bg-emerald-50 transition-colors cursor-pointer"
               >
                 <FileSpreadsheet className="w-4 h-4 text-emerald-700 dark:text-emerald-300" />
                 <span>
@@ -1032,7 +1135,7 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
               <button
                 type="button"
                 onClick={() => setShowCreateForm((v) => !v)}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-900 dark:bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-800 transition-colors"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-900 dark:bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-800 transition-colors cursor-pointer"
               >
                 <UserPlus className="w-4 h-4" />
                 <span>
@@ -1469,11 +1572,14 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
                             <button
                               key={br.id}
                               type="button"
-                              onClick={() =>
-                                setNewBranches((prev) =>
-                                  prev.includes(brId) ? prev.filter((x) => x !== brId) : [...prev, brId]
-                                )
-                              }
+                              onClick={() => {
+                                setNewBranches(on ? [] : [brId]);
+                                if (!on) {
+                                  setNewSections([]);
+                                  setNewSubSections([]);
+                                  setNewDivision(`${br.shortSi} (${br.shortEn})`);
+                                }
+                              }}
                               className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
                                 on
                                   ? 'bg-purple-700 text-white border-purple-700'
@@ -1484,7 +1590,30 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
                             </button>
                           );
                         })}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNewBranches([]);
+                            setNewSections(['14']);
+                            setNewDivision('සමාජ සේවා අංශය (Social Services Division)');
+                          }}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+                            newBranches.length === 0 && newSections.length > 0
+                              ? 'bg-teal-700 text-white border-teal-700'
+                              : 'bg-white dark:bg-slate-900/60 text-slate-800 dark:text-slate-200 border-slate-300 dark:border-slate-700'
+                          }`}
+                        >
+                          {t(lang, '09. සමාජ සේවා අංශය', '09. Social Services', '09. சமூக சேவை')}
+                        </button>
                       </div>
+                      <p className="text-[10px] text-slate-500">
+                        {t(
+                          lang,
+                          'එක් නිලධාරියෙකුට එක් අංශයක් පමණක් පවරනු ලැබේ (Strict Single-Branch).',
+                          'Each officer belongs exclusively to one branch.',
+                          'ஒரு உத்தியோகத்தர் ஒரு பிரிவுக்கு மட்டுமே.'
+                        )}
+                      </p>
                     </div>
 
                     <div className="space-y-1.5">
@@ -1543,15 +1672,20 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
                       )}
                     </div>
 
-                    <p className="text-[11px] font-bold text-slate-900 dark:text-slate-100">
-                      {t(
-                        lang,
-                        'සමාජ සේවා විෂය කොටස් (16) සහ උප කොටස් තෝරන්න:',
-                        'Select Assigned Social Services Sections (01–16) & Sub-Sections:',
-                        'ஒதுக்கப்பட்ட பிரிவுகள் மற்றும் துணைப் பிரிவுகளைத் தேர்ந்தெடுக்கவும்:'
-                      )}
-                    </p>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-64 overflow-y-auto pr-1">
+                    {(newBranches.length === 0 ||
+                      newSections.length > 0 ||
+                      newDivision.toLowerCase().includes('social') ||
+                      newDivision.includes('සමාජ')) && (
+                      <>
+                        <p className="text-[11px] font-bold text-slate-900 dark:text-slate-100">
+                          {t(
+                            lang,
+                            'සමාජ සේවා විෂය කොටස් (16) සහ උප කොටස් තෝරන්න:',
+                            'Select Assigned Social Services Sections (01–16) & Sub-Sections:',
+                            'ஒதுக்கப்பட்ட பிரிவுகள் மற்றும் துணைப் பிரிவுகளைத் தேர்ந்தெடுக்கவும்:'
+                          )}
+                        </p>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-64 overflow-y-auto pr-1">
                       {SERVICE_SECTIONS_16.map((sec) => {
                         const secId = sec.id as SectionId;
                         const checked = newSections.includes(secId);
@@ -1599,6 +1733,8 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
                         );
                       })}
                     </div>
+                      </>
+                    )}
                   </div>
                 )}
 
@@ -1989,8 +2125,8 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
                   </div>
 
                   {!isExec && (() => {
-                    const isSsAssigned = assignedSecs.length > 0 || (staff.staffDivision || '').toLowerCase().includes('social');
-                    const showSs = Boolean(showSsMatrixByUid[staff.uid]) || (assignedBrs.length === 0) || isSsAssigned;
+                    const isSsAssigned = assignedSecs.length > 0 || ((staff.staffDivision || '').toLowerCase().includes('social') && assignedBrs.length === 0);
+                    const showSs = Boolean(showSsMatrixByUid[staff.uid]) || isSsAssigned;
                     const visibleMatrixSections = showSsMatrixByUid[staff.uid]
                       ? SERVICE_SECTIONS_16
                       : assignedSecs.length > 0 && assignedBrs.length > 0
@@ -2363,6 +2499,396 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
                 )}
               </div>
             ))}
+          </div>
+        </div>
+      )}
+
+      {/* Dedicated All Staff / Executive Oversight Tab */}
+      {subTab === 'executives' && (
+        <div className="space-y-4">
+          <div className="rounded-2xl border border-indigo-200 dark:border-indigo-700 bg-indigo-50/70 dark:bg-indigo-950/40 p-5 space-y-4">
+            <div>
+              <h3 className="text-sm font-bold text-indigo-950 dark:text-indigo-100 flex items-center gap-2">
+                <Building2 className="w-4 h-4 text-indigo-700 dark:text-indigo-300" />
+                <span>
+                  {t(
+                    lang,
+                    'සියලුම අංශ / විධායක නිලධාරීන් (All Staff Executives)',
+                    'All Staff — Executive Oversight (DS / Asst. DS / AO)',
+                    'அனைத்துப் பிரிவுகள் — நிறைவேற்று அதிகாரிகள்'
+                  )}
+                </span>
+              </h3>
+              <p className="text-xs text-indigo-900/75 dark:text-indigo-200/80 mt-1">
+                {t(
+                  lang,
+                  'ප්‍රාදේශීය ලේකම්, සහකාර ප්‍රාදේශීය ලේකම් සහ පරිපාලන නිලධාරී මෙතැනින් එක් කරන්න. ඔවුන්ට සියලුම අංශ 09 සහ වාර්තා දැකගත හැක.',
+                  'Add Divisional Secretary, Assistant DS, and Administrative Officer here for office-wide oversight across all 9 branches.',
+                  'பிரதேச செயலாளர், உதவி பிரதேச செயலாளர், நிருவாக உத்தியோகத்தர்.'
+                )}
+              </p>
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if ((!execNic.trim() && !execEmail.trim()) || !execName.trim() || !execPassword) return;
+                setCreatingExec(true);
+                setToast(null);
+                try {
+                  await onProvisionOfficer({
+                    nic: execNic.trim(),
+                    email: execEmail.trim(),
+                    tempPassword: execPassword,
+                    displayName: execName.trim(),
+                    designation: STAFF_ROLE_LABELS[execRole].si,
+                    staffDivision: 'විධායක / සියලුම අංශ (All Branches)',
+                    role: execRole,
+                    assignedBranches: ALL_BRANCH_IDS,
+                    assignedSections: ALL_SECTION_IDS,
+                    assignedSubSections: ALL_SUBSECTION_IDS,
+                    canEditResourceProfile: true,
+                    canCompileAdminReport: true,
+                    canEditHrPlan: true,
+                    canManageOfficeOps: true,
+                    canEnterPostMail: true,
+                  });
+                  setExecNic('');
+                  setExecEmail('');
+                  setExecName('');
+                  setExecPassword(COMMON_DEFAULT_TEMP_PASSWORD);
+                  setToast({
+                    type: 'ok',
+                    text: t(lang, 'විධායක නිලධාරී ගිණුම සාදන ලදී.', 'Executive account created.', 'கணக்கு உருவாக்கப்பட்டது.'),
+                  });
+                } catch (err) {
+                  setToast({ type: 'err', text: err instanceof Error ? err.message : 'Failed to create executive.' });
+                } finally {
+                  setCreatingExec(false);
+                }
+              }}
+              className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end"
+            >
+              <div>
+                <label className="block text-[11px] font-semibold mb-1 text-indigo-950 dark:text-indigo-200">
+                  {t(lang, 'තනතුර (Role)', 'Role', 'பதவி')}
+                </label>
+                <select
+                  value={execRole}
+                  onChange={(e) =>
+                    setExecRole(
+                      e.target.value as 'divisional_secretary' | 'assistant_ds' | 'administrative_officer'
+                    )
+                  }
+                  className="glass-input w-full px-3 py-2 rounded-xl text-xs"
+                >
+                  <option value="divisional_secretary">{STAFF_ROLE_LABELS.divisional_secretary[lang]}</option>
+                  <option value="assistant_ds">{STAFF_ROLE_LABELS.assistant_ds[lang]}</option>
+                  <option value="administrative_officer">{STAFF_ROLE_LABELS.administrative_officer[lang]}</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold mb-1 text-indigo-950 dark:text-indigo-200">
+                  {t(lang, 'සම්පූර්ණ නම *', 'Full Name *', 'முழுப் பெயர் *')}
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={execName}
+                  onChange={(e) => setExecName(e.target.value)}
+                  placeholder="ඒ. එම්. එස්. අත්තනායක"
+                  className="glass-input w-full px-3 py-2 rounded-xl text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold mb-1 text-indigo-950 dark:text-indigo-200">
+                  {t(lang, 'NIC අංකය *', 'NIC Number *', 'NIC எண் *')}
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={execNic}
+                  onChange={(e) => setExecNic(e.target.value)}
+                  placeholder="197709720510"
+                  className="glass-input w-full px-3 py-2 rounded-xl text-xs font-mono-tabular"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold mb-1 text-indigo-950 dark:text-indigo-200">
+                  {t(lang, 'පොදු මුරපදය (Temp Password)', 'Common Password', 'கடவுச்சொல்')}
+                </label>
+                <input
+                  type="text"
+                  required
+                  minLength={6}
+                  value={execPassword}
+                  onChange={(e) => setExecPassword(e.target.value)}
+                  className="glass-input w-full px-3 py-2 rounded-xl text-xs font-mono-tabular"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={creatingExec}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-700 text-white text-xs font-bold hover:bg-indigo-800 cursor-pointer disabled:opacity-60"
+              >
+                <UserPlus className="w-4 h-4" />
+                <span>{t(lang, 'All Staff එක් කරන්න', 'Add Executive', 'சேர்')}</span>
+              </button>
+            </form>
+          </div>
+
+          <div className="glass-surface rounded-2xl p-5 space-y-3">
+            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
+              {t(lang, 'දැනට පත් කර ඇති විධායක නිලධාරීන් (All Staff)', 'Current Executive Officers', 'தற்போதைய நிறைவேற்று அதிகாரிகள்')}
+            </h4>
+            {(() => {
+              const execs = staffMembers.filter((m) =>
+                ['divisional_secretary', 'assistant_ds', 'administrative_officer'].includes(m.role)
+              );
+              if (execs.length === 0) {
+                return (
+                  <p className="text-xs text-slate-500 py-4 text-center">
+                    {t(lang, 'තවම විධායක නිලධාරීන් එක් කර නොමැත.', 'No executive officers added yet.', 'இன்னும் அதிகாரிகள் இல்லை.')}
+                  </p>
+                );
+              }
+              return (
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  {execs.map((m) => (
+                    <div
+                      key={m.uid}
+                      className="rounded-xl border border-indigo-200 dark:border-indigo-700 bg-white dark:bg-slate-900 p-4 space-y-1.5"
+                    >
+                      <span className="inline-block px-2 py-0.5 rounded-md bg-indigo-100 dark:bg-indigo-900/60 text-indigo-900 dark:text-indigo-100 text-[10px] font-bold">
+                        {STAFF_ROLE_LABELS[m.role]?.[lang]}
+                      </span>
+                      <p className="text-sm font-bold text-slate-950 dark:text-white">{m.displayName}</p>
+                      <p className="text-[11px] text-slate-600 dark:text-slate-300">{m.nic || m.email}</p>
+                    </div>
+                  ))}
+                </div>
+              );
+            })()}
+          </div>
+        </div>
+      )}
+
+      {/* Dedicated Section Heads Nomination Tab */}
+      {subTab === 'heads' && (
+        <div className="space-y-4">
+          <div className="rounded-2xl border border-amber-200 dark:border-amber-700 bg-amber-50/70 dark:bg-amber-950/35 p-4">
+            <h3 className="text-sm font-bold text-amber-950 dark:text-amber-100 flex items-center gap-2">
+              <Crown className="w-4 h-4 text-amber-600" />
+              <span>
+                {t(
+                  lang,
+                  'අංශ ප්‍රධානීන් සහ මාණ්ඩලික නිලධාරීන් නම් කිරීම (Branch-wise)',
+                  'Nominate Section Heads & Branch Staff Officers',
+                  'பிரிவுத் தலைவர்கள் & பதவி நிலை அதிகாரிகள் நியமனம்'
+                )}
+              </span>
+            </h3>
+            <p className="text-xs text-amber-900/80 dark:text-amber-200/80 mt-1">
+              {t(
+                lang,
+                'එක් එක් අංශයේ අංශ ප්‍රධානීන් හා මාණ්ඩලික නිලධාරීන් වෙන වෙනම මෙතැනින් නම් කරන්න. (එක් නිලධාරියෙකුට එක් අංශයක් පමණි.)',
+                'Assign Section Heads and Staff Grade Officers per branch. Assigning moves the officer exclusively to that branch.',
+                'ஒவ்வொரு பிரிவுக்கும் தலைவர்களை நியமிக்கவும்.'
+              )}
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {DS_BRANCH_AND_SOCIAL_OPTIONS.map((br) => {
+              const isSocial = br.key === 'SOCIAL';
+              const brOfficers = staffMembers.filter((st) => {
+                if (isExecutiveRole(st.role)) return false;
+                if (isSocial) {
+                  return (
+                    (!st.assignedBranches || st.assignedBranches.length === 0) &&
+                    ((st.assignedSections && st.assignedSections.length > 0) ||
+                      (st.staffDivision || '').toLowerCase().includes('social') ||
+                      (st.staffDivision || '').includes('සමාජ'))
+                  );
+                }
+                return Array.isArray(st.assignedBranches) && st.assignedBranches.includes(br.key as BranchId);
+              });
+              const heads = brOfficers.filter((o) => o.role === 'section_head');
+              const staffGrade = brOfficers.filter((o) => o.role === 'branch_staff_officer');
+              const q = (headSearchByBranch[br.key] || '').trim().toLowerCase();
+              const candidates = staffMembers
+                .filter((o) => !isExecutiveRole(o.role))
+                .filter(
+                  (o) =>
+                    !q ||
+                    o.displayName.toLowerCase().includes(q) ||
+                    (o.nic || '').toLowerCase().includes(q) ||
+                    (o.designation || '').toLowerCase().includes(q)
+                )
+                .slice(0, 6);
+
+              return (
+                <div
+                  key={br.key}
+                  className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-4 space-y-3"
+                >
+                  <div className="flex items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-2">
+                    <h4 className="text-xs font-extrabold text-slate-950 dark:text-white">
+                      {lang === 'si' ? br.labelSi : br.labelEn}
+                    </h4>
+                    <span className="text-[10px] font-bold text-slate-500">
+                      {brOfficers.length} {t(lang, 'නිලධාරීන්', 'officers', 'அதிகாரிகள்')}
+                    </span>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    {heads.length === 0 ? (
+                      <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                        {t(lang, 'අංශ ප්‍රධානියෙකු නම් කර නොමැත.', 'No Section Head nominated.', 'தலைவர் இல்லை.')}
+                      </p>
+                    ) : (
+                      heads.map((h) => (
+                        <div
+                          key={h.uid}
+                          className="flex items-center justify-between gap-2 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-700 px-2.5 py-1.5 text-[11px]"
+                        >
+                          <div className="min-w-0">
+                            <span className="font-bold text-amber-950 dark:text-amber-100">👑 {h.displayName}</span>
+                            <span className="text-amber-800/80 dark:text-amber-200/80 ml-1.5">{h.designation}</span>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={busyId === h.uid}
+                            onClick={async () => {
+                              setBusyId(h.uid);
+                              try {
+                                await onUpdateStaff(h.uid, { role: 'subject_officer' });
+                              } finally {
+                                setBusyId(null);
+                              }
+                            }}
+                            className="text-[10px] font-bold text-rose-700 dark:text-rose-300 hover:underline shrink-0 cursor-pointer"
+                          >
+                            {t(lang, 'ඉවත් කරන්න', 'Remove', 'நீக்கு')}
+                          </button>
+                        </div>
+                      ))
+                    )}
+
+                    {staffGrade.map((sg) => (
+                      <div
+                        key={sg.uid}
+                        className="flex items-center justify-between gap-2 rounded-lg bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-700 px-2.5 py-1.5 text-[11px]"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-bold text-indigo-950 dark:text-indigo-100">{sg.displayName}</span>
+                          <span className="text-indigo-700 dark:text-indigo-300 ml-1.5">
+                            ({t(lang, 'මාණ්ඩලික', 'Staff Grade', 'பதவி நிலை')})
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={busyId === sg.uid}
+                          onClick={async () => {
+                            setBusyId(sg.uid);
+                            try {
+                              await onUpdateStaff(sg.uid, { role: 'subject_officer' });
+                            } finally {
+                              setBusyId(null);
+                            }
+                          }}
+                          className="text-[10px] font-bold text-rose-700 dark:text-rose-300 hover:underline shrink-0 cursor-pointer"
+                        >
+                          {t(lang, 'ඉවත් කරන්න', 'Remove', 'நீக்கு')}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
+                    <input
+                      type="text"
+                      value={headSearchByBranch[br.key] || ''}
+                      onChange={(e) =>
+                        setHeadSearchByBranch((prev) => ({ ...prev, [br.key]: e.target.value }))
+                      }
+                      placeholder={t(lang, 'නිලධාරියාගේ නම හෝ NIC සොයා පත් කරන්න...', 'Search officer name or NIC to nominate...', 'தேடுக...')}
+                      className="glass-input w-full px-2.5 py-1.5 rounded-lg text-[11px]"
+                    />
+                    {q && (
+                      <div className="space-y-1 max-h-36 overflow-y-auto">
+                        {candidates.map((cand) => (
+                          <div
+                            key={cand.uid}
+                            className="flex items-center justify-between gap-2 text-[11px] bg-slate-50 dark:bg-slate-800/70 rounded-lg px-2 py-1"
+                          >
+                            <span className="truncate font-semibold text-slate-900 dark:text-white">
+                              {cand.displayName} ({cand.nic || cand.designation})
+                            </span>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                disabled={busyId === cand.uid}
+                                onClick={async () => {
+                                  setBusyId(cand.uid);
+                                  try {
+                                    await onUpdateStaff(cand.uid, {
+                                      role: 'section_head',
+                                      canEditHrPlan: true,
+                                      staffDivision: br.divisionName,
+                                      assignedBranches: isSocial ? [] : [br.key as BranchId],
+                                      assignedSections: isSocial
+                                        ? cand.assignedSections?.length
+                                          ? cand.assignedSections
+                                          : ['14']
+                                        : [],
+                                      assignedSubSections: isSocial ? cand.assignedSubSections || [] : [],
+                                    });
+                                    setHeadSearchByBranch((prev) => ({ ...prev, [br.key]: '' }));
+                                  } finally {
+                                    setBusyId(null);
+                                  }
+                                }}
+                                className="px-2 py-0.5 rounded bg-amber-600 text-white font-bold text-[10px] cursor-pointer"
+                              >
+                                {t(lang, 'ප්‍රධානී', 'Head', 'தலைவர்')}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busyId === cand.uid}
+                                onClick={async () => {
+                                  setBusyId(cand.uid);
+                                  try {
+                                    await onUpdateStaff(cand.uid, {
+                                      role: 'branch_staff_officer',
+                                      canEditHrPlan: true,
+                                      staffDivision: br.divisionName,
+                                      assignedBranches: isSocial ? [] : [br.key as BranchId],
+                                      assignedSections: isSocial
+                                        ? cand.assignedSections?.length
+                                          ? cand.assignedSections
+                                          : ['14']
+                                        : [],
+                                      assignedSubSections: isSocial ? cand.assignedSubSections || [] : [],
+                                    });
+                                    setHeadSearchByBranch((prev) => ({ ...prev, [br.key]: '' }));
+                                  } finally {
+                                    setBusyId(null);
+                                  }
+                                }}
+                                className="px-2 py-0.5 rounded bg-indigo-700 text-white font-bold text-[10px] cursor-pointer"
+                              >
+                                {t(lang, 'මාණ්ඩලික', 'Staff', 'பதவி நிலை')}
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
