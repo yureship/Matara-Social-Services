@@ -15,26 +15,35 @@
     },
     "StaffMember": {
       "title": "StaffMember",
-      "description": "Matara DS staff member with role, 12-section assignments, designation, photo URL, and granular permissions.",
+      "description": "Matara DS staff member with role (Subject Officer, Records Officer, Section Head, DS, ADS, System Admin), NIC, 8-branch (B01-B08), 16-section & custom officer subject assignments, photo, and granular permissions.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "email": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "nic": { "type": "string", "maxLength": 20 },
+        "authType": { "type": "string", "enum": ["google", "email", "nic_password"] },
         "displayName": { "type": "string", "minLength": 1, "maxLength": 150 },
         "designation": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "photoURL": { "type": "string", "maxLength": 500 },
+        "staffDivision": { "type": "string", "maxLength": 120 },
+        "photoURL": { "type": "string", "maxLength": 15000 },
         "role": {
           "type": "string",
           "enum": [
             "officer",
             "subject_officer",
+            "records_officer",
             "section_head",
+            "administrative_officer",
             "divisional_secretary",
             "assistant_ds",
             "system_admin"
           ]
         },
+        "assignedBranches": { "type": "array" },
         "assignedSections": { "type": "array" },
+        "assignedSubSections": { "type": "array" },
+        "customOfficerSubjects": { "type": "array" },
+        "adminReportChapters": { "type": "array" },
         "status": { "type": "string", "enum": ["pending", "active", "suspended"] },
         "canCreateBeneficiary": { "type": "boolean" },
         "canEditBeneficiary": { "type": "boolean" },
@@ -42,6 +51,10 @@
         "canManageWelfare": { "type": "boolean" },
         "canSyncSheets": { "type": "boolean" },
         "canExportData": { "type": "boolean" },
+        "canEditResourceProfile": { "type": "boolean" },
+        "canCompileAdminReport": { "type": "boolean" },
+        "canEditHrPlan": { "type": "boolean" },
+        "canManageOfficeOps": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -148,7 +161,7 @@
     },
     "VoluntaryOrg": {
       "title": "VoluntaryOrg",
-      "description": "Voluntary Social Service Organization / NGO registered under Act No. 31 of 1980 & Circular No. 06.",
+      "description": "Voluntary Social Service Organization / NGO registered under Act No. 31 of 1980.",
       "type": "object",
       "properties": {
         "orgName": { "type": "string", "minLength": 1, "maxLength": 180 },
@@ -243,6 +256,113 @@
         "updatedAt"
       ]
     },
+    "SectionSchema": {
+      "title": "SectionSchema",
+      "description": "Dynamic Excel column and custom extra field template per section or sub-section.",
+      "type": "object",
+      "properties": {
+        "sectionId": { "type": "string", "minLength": 2, "maxLength": 8 },
+        "subSectionId": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "subSectionTitle": { "type": "string", "maxLength": 140 },
+        "sourceFileName": { "type": "string", "maxLength": 160 },
+        "isCustomSubSection": { "type": "boolean" },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "columns": { "type": "array" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedByName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sectionId", "subSectionId", "columns", "updatedByUid", "updatedByName", "updatedAt"]
+    },
+    "SubjectRecord": {
+      "title": "SubjectRecord",
+      "description": "Unified record across all 16 subject sections and sub-sections with Excel-imported & custom extra fields.",
+      "type": "object",
+      "properties": {
+        "sectionId": { "type": "string", "minLength": 2, "maxLength": 8 },
+        "subSectionId": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "referenceNo": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "titleOrName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "nicOrRegNo": { "type": "string", "maxLength": 40 },
+        "gnDivision": { "type": "string", "maxLength": 100 },
+        "recordDate": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "recordYear": { "type": "string", "maxLength": 8 },
+        "recordMonth": { "type": "string", "maxLength": 8 },
+        "numericValue": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "in_progress", "approved", "completed", "rejected"] },
+        "remarks": { "type": "string", "maxLength": 600 },
+        "dynamicFields": { "type": "object" },
+        "submittedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "submittedByName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "submittedByDesignation": { "type": "string", "maxLength": 120 },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "sectionId",
+        "subSectionId",
+        "referenceNo",
+        "titleOrName",
+        "nicOrRegNo",
+        "gnDivision",
+        "recordDate",
+        "recordYear",
+        "recordMonth",
+        "numericValue",
+        "status",
+        "remarks",
+        "dynamicFields",
+        "submittedByUid",
+        "submittedByName",
+        "updatedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OfficerProgress": {
+      "title": "OfficerProgress",
+      "description": "Individual performance & progress log entered by Subject Officers and Clerical/Records Officers.",
+      "type": "object",
+      "properties": {
+        "officerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "officerName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "officerDesignation": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "officerRole": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "sectionId": { "type": "string", "minLength": 2, "maxLength": 8 },
+        "subSectionId": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "periodYear": { "type": "string", "minLength": 4, "maxLength": 8 },
+        "periodMonth": { "type": "string", "minLength": 1, "maxLength": 8 },
+        "taskTitle": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "targetCount": { "type": "number" },
+        "completedCount": { "type": "number" },
+        "progressPercent": { "type": "number" },
+        "status": { "type": "string", "enum": ["not_started", "in_progress", "completed", "delayed"] },
+        "remarks": { "type": "string", "maxLength": 500 },
+        "recordDate": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "officerUid",
+        "officerName",
+        "officerDesignation",
+        "officerRole",
+        "sectionId",
+        "subSectionId",
+        "periodYear",
+        "periodMonth",
+        "taskTitle",
+        "targetCount",
+        "completedCount",
+        "progressPercent",
+        "status",
+        "remarks",
+        "recordDate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "AuditLog": {
       "title": "AuditLog",
       "description": "Immutable action audit trail with hidden super admin tier isolation.",
@@ -256,7 +376,9 @@
           "enum": [
             "officer",
             "subject_officer",
+            "records_officer",
             "section_head",
+            "administrative_officer",
             "divisional_secretary",
             "assistant_ds",
             "system_admin",
@@ -306,6 +428,89 @@
         "updatedByUid",
         "updatedAt"
       ]
+    },
+    "GovernancePlan": {
+      "title": "GovernancePlan",
+      "description": "DS institutional governance plans, resource profile entries, HR plans, action/strategic/procurement plans, and office operations.",
+      "type": "object",
+      "properties": {
+        "moduleId": {
+          "type": "string",
+          "enum": [
+            "resource_profile",
+            "hr_plan_cadre",
+            "hr_plan_3d_gap",
+            "hr_plan_priority",
+            "action_plan",
+            "strategic_plan",
+            "activity_plan",
+            "procurement_plan",
+            "post_mail",
+            "inventory",
+            "maintenance"
+          ]
+        },
+        "subCategory": { "type": "string", "maxLength": 48 },
+        "planYear": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "divisionName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "titleOrItem": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "fields": { "type": "object" },
+        "status": { "type": "string", "enum": ["draft", "submitted", "approved", "final"] },
+        "submittedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "submittedByName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "submittedByDesignation": { "type": "string", "maxLength": 120 },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "moduleId",
+        "planYear",
+        "divisionName",
+        "titleOrItem",
+        "fields",
+        "status",
+        "submittedByUid",
+        "submittedByName",
+        "updatedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminReportChapter": {
+      "title": "AdminReportChapter",
+      "description": "Annual Administration Report chapter (01-16) updated by assigned division officers and compiled by chief compiler officer.",
+      "type": "object",
+      "properties": {
+        "reportYear": { "type": "string", "minLength": 4, "maxLength": 8 },
+        "chapterNo": { "type": "string", "minLength": 1, "maxLength": 8 },
+        "chapterTitle": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "divisionName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "narrativeText": { "type": "string", "maxLength": 12000 },
+        "columns": { "type": "array" },
+        "rows": { "type": "array" },
+        "status": { "type": "string", "enum": ["draft", "submitted", "compiled", "final"] },
+        "assignedUid": { "type": "string", "maxLength": 128 },
+        "assignedName": { "type": "string", "maxLength": 150 },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedByName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "updatedByDesignation": { "type": "string", "maxLength": 120 },
+        "finalApprovedBy": { "type": "string", "maxLength": 150 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "reportYear",
+        "chapterNo",
+        "chapterTitle",
+        "divisionName",
+        "narrativeText",
+        "columns",
+        "rows",
+        "status",
+        "updatedByUid",
+        "updatedByName",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -315,7 +520,7 @@
     },
     "/staff/{uid}": {
       "schema": { "$ref": "#/entities/StaffMember" },
-      "description": "Divisional Secretariat staff across 12 social service sections, executive roles, and system admins."
+      "description": "Divisional Secretariat staff across 8 core branches (B01-B08), 16 Social Services subject sections, custom sub-sections, executive roles, and system admins."
     },
     "/beneficiaries/{beneficiaryId}": {
       "schema": { "$ref": "#/entities/Beneficiary" },
@@ -331,7 +536,19 @@
     },
     "/division_programs/{recordId}": {
       "schema": { "$ref": "#/entities/DivisionProgramRecord" },
-      "description": "Nutrition allowances, preschools, breakfast program, Guru Abhimani, women, child protection, medical, vocational, and field inspection records."
+      "description": "Allied social & early childhood program records."
+    },
+    "/section_schemas/{schemaId}": {
+      "schema": { "$ref": "#/entities/SectionSchema" },
+      "description": "Excel header and custom extra-field schemas per section and sub-section."
+    },
+    "/subject_records/{recordId}": {
+      "schema": { "$ref": "#/entities/SubjectRecord" },
+      "description": "Section & sub-section records with Excel dynamic columns and custom extra fields."
+    },
+    "/officer_progress/{progressId}": {
+      "schema": { "$ref": "#/entities/OfficerProgress" },
+      "description": "Officer performance and progress targets logged by Subject and Records Officers."
     },
     "/audit_logs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLog" },
@@ -340,6 +557,14 @@
     "/system_settings/{settingId}": {
       "schema": { "$ref": "#/entities/SystemSetting" },
       "description": "Shared primary and per-section Google Sheets sync endpoints."
+    },
+    "/governance_plans/{planId}": {
+      "schema": { "$ref": "#/entities/GovernancePlan" },
+      "description": "DS Resource Profile, Division HR Plans, Action Plans, 5-Year Strategic Plans, Activity Plans, Procurement Plans, and Office Ops."
+    },
+    "/admin_report_chapters/{chapterId}": {
+      "schema": { "$ref": "#/entities/AdminReportChapter" },
+      "description": "Annual Administration Report chapters compiled year-wise across DS divisions."
     }
   }
 }

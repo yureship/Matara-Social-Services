@@ -14,19 +14,41 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {
+  AdminReportChapter,
+  AdminReportStatus,
   AuditLogEntry,
+  AuthAccountType,
   Beneficiary,
+  BranchId,
   DivisionProgramRecord,
   EffectiveRole,
+  ExternalAppsConfig,
+  GovernanceModuleId,
+  GovernancePlanRecord,
+  GovernancePlanStatus,
+  OfficerProgress,
+  ProgressStatus,
+  SectionFieldDefinition,
   SectionId,
+  SectionSchema,
   StaffMember,
   StaffRole,
+  SubjectRecord,
+  SubjectRecordStatus,
+  SubSectionId,
   SuperAdminRecord,
   SystemSetting,
   VoluntaryOrg,
   WelfareActivity,
+  WorkspaceSectionId,
 } from '../types';
-import { ALL_SECTION_IDS, BOOTSTRAP_SUPER_ADMIN_EMAIL } from '../utils/sriLankaUtils';
+import {
+  ALL_BRANCH_IDS,
+  ALL_SECTION_IDS,
+  ALL_SUBSECTION_IDS,
+  BOOTSTRAP_SUPER_ADMIN_EMAIL,
+  normalizeNic,
+} from '../utils/sriLankaUtils';
 import { db, handleFirestoreError, OperationType } from './firebase';
 
 const clip = (val: string | undefined | null, max: number): string =>
@@ -41,16 +63,19 @@ export interface ResolvedIdentity {
   isSystemAdmin: boolean;
   isExecutiveOversight: boolean; // Divisional Secretary, Asst. DS, System Admin, Super Admin
   isActive: boolean;
+  assignedBranches: BranchId[];
   assignedSections: SectionId[];
+  assignedSubSections: SubSectionId[];
+  customOfficerSubjects: string[];
   staffProfile: StaffMember | null;
 }
 
 export async function resolveUserIdentity(user: User): Promise<ResolvedIdentity> {
   const email = (user.email || '').toLowerCase();
-  const isBootstrap = email === BOOTSTRAP_SUPER_ADMIN_EMAIL.toLowerCase();
+  const isBootstrap = Boolean(user.emailVerified && email === BOOTSTRAP_SUPER_ADMIN_EMAIL.toLowerCase());
 
   let isListedSuperAdmin = false;
-  if (!isBootstrap) {
+  if (!isBootstrap && user.emailVerified) {
     try {
       const saSnap = await getDoc(doc(db, 'super_admins', user.uid));
       isListedSuperAdmin = saSnap.exists();
@@ -66,7 +91,10 @@ export async function resolveUserIdentity(user: User): Promise<ResolvedIdentity>
       isSystemAdmin: true,
       isExecutiveOversight: true,
       isActive: true,
+      assignedBranches: ALL_BRANCH_IDS,
       assignedSections: ALL_SECTION_IDS,
+      assignedSubSections: ALL_SUBSECTION_IDS,
+      customOfficerSubjects: [],
       staffProfile: null,
     };
   }
@@ -77,10 +105,9 @@ export async function resolveUserIdentity(user: User): Promise<ResolvedIdentity>
     const snap = await getDoc(staffRef);
     if (snap.exists()) {
       const profile = snap.data() as StaffMember;
-      // Sync Google profile photo automatically if active & empty
       if (profile.status === 'active' && !profile.photoURL && user.photoURL) {
         updateDoc(staffRef, {
-          photoURL: clip(user.photoURL, 500),
+          photoURL: clip(user.photoURL, 15000),
           updatedAt: serverTimestamp(),
         }).catch(() => undefined);
       }
@@ -90,7 +117,17 @@ export async function resolveUserIdentity(user: User): Promise<ResolvedIdentity>
       const isExecutive =
         isSystemAdmin ||
         (isActive &&
-          (profile.role === 'divisional_secretary' || profile.role === 'assistant_ds'));
+          (profile.role === 'divisional_secretary' ||
+            profile.role === 'assistant_ds' ||
+            profile.role === 'administrative_officer'));
+
+      const branches: BranchId[] = isExecutive
+        ? ALL_BRANCH_IDS
+        : Array.isArray(profile.assignedBranches)
+        ? profile.assignedBranches
+        : profile.role === 'officer' && isActive
+        ? ALL_BRANCH_IDS
+        : [];
 
       const sections: SectionId[] = isExecutive
         ? ALL_SECTION_IDS
@@ -100,13 +137,26 @@ export async function resolveUserIdentity(user: User): Promise<ResolvedIdentity>
         ? ALL_SECTION_IDS
         : [];
 
+      const subSections: SubSectionId[] = isExecutive
+        ? ALL_SUBSECTION_IDS
+        : Array.isArray(profile.assignedSubSections)
+        ? profile.assignedSubSections
+        : [];
+
+      const customOfficerSubjects: string[] = Array.isArray(profile.customOfficerSubjects)
+        ? profile.customOfficerSubjects
+        : [];
+
       return {
         effectiveRole: profile.role,
         isSuperAdmin: false,
         isSystemAdmin,
         isExecutiveOversight: isExecutive,
         isActive,
+        assignedBranches: branches,
         assignedSections: sections,
+        assignedSubSections: subSections,
+        customOfficerSubjects,
         staffProfile: {
           ...profile,
           photoURL: profile.photoURL || user.photoURL || '',
@@ -114,15 +164,22 @@ export async function resolveUserIdentity(user: User): Promise<ResolvedIdentity>
       };
     }
 
-    // First-time sign-in: register a pending subject officer request with zero permissions
+    // First-time Google/Email sign-in: register a pending officer request with zero permissions
     const newProfile: StaffMember = {
       uid: user.uid,
       email: clip(user.email, 200),
+      nic: '',
+      authType: 'google',
       displayName: clip(user.displayName || user.email || 'Officer', 150),
       designation: 'Subject Officer (Pending)',
-      photoURL: clip(user.photoURL, 500),
+      staffDivision: 'සමාජ සේවා අංශය (Social Services Division)',
+      photoURL: clip(user.photoURL, 15000),
       role: 'subject_officer',
+      assignedBranches: [],
       assignedSections: [],
+      assignedSubSections: [],
+      customOfficerSubjects: [],
+      adminReportChapters: [],
       status: 'pending',
       canCreateBeneficiary: false,
       canEditBeneficiary: false,
@@ -130,6 +187,10 @@ export async function resolveUserIdentity(user: User): Promise<ResolvedIdentity>
       canManageWelfare: false,
       canSyncSheets: false,
       canExportData: false,
+      canEditResourceProfile: false,
+      canCompileAdminReport: false,
+      canEditHrPlan: false,
+      canManageOfficeOps: false,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
@@ -140,7 +201,10 @@ export async function resolveUserIdentity(user: User): Promise<ResolvedIdentity>
       isSystemAdmin: false,
       isExecutiveOversight: false,
       isActive: false,
+      assignedBranches: [],
       assignedSections: [],
+      assignedSubSections: [],
+      customOfficerSubjects: [],
       staffProfile: newProfile,
     };
   } catch (err) {
@@ -164,7 +228,7 @@ export async function logAuditAction(params: {
     await setDoc(doc(db, 'audit_logs', logId), {
       actorUid: user.uid,
       actorEmail: clip(user.email, 200),
-      actorName: clip(user.displayName || user.email || 'User', 150),
+      actorName: clip(identity.staffProfile?.displayName || user.displayName || user.email || 'User', 150),
       actorRole: identity.effectiveRole,
       actorTier: identity.isSuperAdmin ? 'super_admin' : 'staff',
       action: clip(action, 120),
@@ -196,7 +260,358 @@ export async function listAuditLogs(isSuperAdmin: boolean): Promise<AuditLogEntr
   }
 }
 
-// --- Beneficiaries CRUD ---
+// --- Section Schemas (Excel Format + Custom Extra Fields) ---
+export function getSchemaDocId(sectionId: WorkspaceSectionId, subSectionId: SubSectionId): string {
+  const safeSub = (subSectionId || 'main').replace(/[^a-zA-Z0-9_-]/g, '_');
+  return `schema_${sectionId}_${safeSub}`;
+}
+
+export async function listSectionSchemas(): Promise<Record<string, SectionSchema>> {
+  const path = 'section_schemas';
+  try {
+    const q = query(collection(db, path), limit(350));
+    const snap = await getDocs(q);
+    const map: Record<string, SectionSchema> = {};
+    snap.docs.forEach((d) => {
+      map[d.id] = { id: d.id, ...d.data() } as SectionSchema;
+    });
+    return map;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function saveSectionSchema(params: {
+  sectionId: WorkspaceSectionId;
+  subSectionId: SubSectionId;
+  subSectionTitle?: string;
+  sourceFileName?: string;
+  isCustomSubSection?: boolean;
+  createdByUid?: string;
+  columns: SectionFieldDefinition[];
+  user: User;
+  actorName: string;
+}): Promise<string> {
+  const docId = getSchemaDocId(params.sectionId, params.subSectionId);
+  const path = `section_schemas/${docId}`;
+  try {
+    const cleanCols = params.columns.slice(0, 40).map((col, idx) => ({
+      key: clip(col.key || `col_${idx}`, 64),
+      label: clip(col.label || `Field ${idx + 1}`, 120),
+      fieldType: col.fieldType === 'number' || col.fieldType === 'date' ? col.fieldType : 'text',
+      isCustom: Boolean(col.isCustom),
+    }));
+    await setDoc(doc(db, 'section_schemas', docId), {
+      sectionId: clip(params.sectionId, 8),
+      subSectionId: clip(params.subSectionId || 'main', 40),
+      ...(params.subSectionTitle ? { subSectionTitle: clip(params.subSectionTitle, 140) } : {}),
+      ...(params.sourceFileName ? { sourceFileName: clip(params.sourceFileName, 160) } : {}),
+      ...(params.isCustomSubSection !== undefined ? { isCustomSubSection: Boolean(params.isCustomSubSection) } : {}),
+      ...(params.createdByUid ? { createdByUid: clip(params.createdByUid, 128) } : {}),
+      columns: cleanCols,
+      updatedByUid: params.user.uid,
+      updatedByName: clip(params.actorName || params.user.email || 'Officer', 150),
+      updatedAt: serverTimestamp(),
+    });
+    return docId;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteSectionSchema(docId: string): Promise<void> {
+  const path = `section_schemas/${docId}`;
+  try {
+    await deleteDoc(doc(db, 'section_schemas', docId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+// --- Unified Subject Section & Sub-Section Records ---
+export type SubjectRecordInput = {
+  sectionId: WorkspaceSectionId;
+  subSectionId: SubSectionId;
+  referenceNo: string;
+  titleOrName: string;
+  nicOrRegNo: string;
+  gnDivision: string;
+  recordDate: string;
+  numericValue: number;
+  status: SubjectRecordStatus;
+  remarks: string;
+  dynamicFields: Record<string, string>;
+};
+
+function sanitizeDynamicFields(raw: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  const entries = Object.entries(raw || {}).slice(0, 40);
+  for (const [k, v] of entries) {
+    const key = clip(k, 120);
+    if (!key) continue;
+    out[key] = clip(v, 400);
+  }
+  return out;
+}
+
+function deriveYearMonth(dateStr: string): { year: string; month: string } {
+  const clean = clip(dateStr, 20);
+  const match = clean.match(/^(\d{4})-(\d{2})/);
+  if (match) {
+    return { year: match[1], month: match[2] };
+  }
+  const now = new Date();
+  return {
+    year: String(now.getFullYear()),
+    month: String(now.getMonth() + 1).padStart(2, '0'),
+  };
+}
+
+export async function listSubjectRecords(): Promise<SubjectRecord[]> {
+  const path = 'subject_records';
+  try {
+    const q = query(collection(db, path), limit(3000));
+    const snap = await getDocs(q);
+    const items = snap.docs.map((d) => ({ id: d.id, ...d.data() } as SubjectRecord));
+    return items.sort((a, b) => (b.recordDate || '').localeCompare(a.recordDate || ''));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function createSubjectRecord(
+  input: SubjectRecordInput,
+  user: User,
+  submitterName: string,
+  submitterDesignation: string
+): Promise<string> {
+  const id = safeId('sub');
+  const path = `subject_records/${id}`;
+  const { year, month } = deriveYearMonth(input.recordDate);
+  try {
+    await setDoc(doc(db, 'subject_records', id), {
+      sectionId: clip(input.sectionId, 8),
+      subSectionId: clip(input.subSectionId || 'main', 40),
+      referenceNo: clip(input.referenceNo || `REF-${Date.now().toString().slice(-5)}`, 80),
+      titleOrName: clip(input.titleOrName || 'Untitled Record', 200),
+      nicOrRegNo: clip(input.nicOrRegNo, 40),
+      gnDivision: clip(input.gnDivision, 100),
+      recordDate: clip(input.recordDate || new Date().toISOString().slice(0, 10), 20),
+      recordYear: year,
+      recordMonth: month,
+      numericValue: Math.max(0, Number(input.numericValue) || 0),
+      status: input.status,
+      remarks: clip(input.remarks, 600),
+      dynamicFields: sanitizeDynamicFields(input.dynamicFields),
+      submittedByUid: user.uid,
+      submittedByName: clip(submitterName || user.displayName || user.email || 'Officer', 150),
+      submittedByDesignation: clip(submitterDesignation || 'Officer', 120),
+      updatedByUid: user.uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function batchCreateSubjectRecords(
+  rows: SubjectRecordInput[],
+  user: User,
+  submitterName: string,
+  submitterDesignation: string
+): Promise<number> {
+  const path = 'subject_records';
+  try {
+    let imported = 0;
+    const chunkSize = 200;
+    for (let i = 0; i < rows.length; i += chunkSize) {
+      const chunk = rows.slice(i, i + chunkSize);
+      const batch = writeBatch(db);
+      for (const input of chunk) {
+        const id = safeId('sub');
+        const { year, month } = deriveYearMonth(input.recordDate);
+        batch.set(doc(db, 'subject_records', id), {
+          sectionId: clip(input.sectionId, 8),
+          subSectionId: clip(input.subSectionId || 'main', 40),
+          referenceNo: clip(input.referenceNo || `XLS-${imported + 1}`, 80),
+          titleOrName: clip(input.titleOrName || `Row ${imported + 1}`, 200),
+          nicOrRegNo: clip(input.nicOrRegNo, 40),
+          gnDivision: clip(input.gnDivision, 100),
+          recordDate: clip(input.recordDate || new Date().toISOString().slice(0, 10), 20),
+          recordYear: year,
+          recordMonth: month,
+          numericValue: Math.max(0, Number(input.numericValue) || 0),
+          status: input.status || 'pending',
+          remarks: clip(input.remarks, 600),
+          dynamicFields: sanitizeDynamicFields(input.dynamicFields),
+          submittedByUid: user.uid,
+          submittedByName: clip(submitterName || user.displayName || user.email || 'Officer', 150),
+          submittedByDesignation: clip(submitterDesignation || 'Officer', 120),
+          updatedByUid: user.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        imported++;
+      }
+      await batch.commit();
+    }
+    return imported;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function updateSubjectRecord(
+  id: string,
+  input: Partial<SubjectRecordInput>,
+  user: User
+): Promise<void> {
+  const path = `subject_records/${id}`;
+  try {
+    const payload: Record<string, unknown> = {
+      updatedByUid: user.uid,
+      updatedAt: serverTimestamp(),
+    };
+    if (input.sectionId !== undefined) payload.sectionId = clip(input.sectionId, 8);
+    if (input.subSectionId !== undefined) payload.subSectionId = clip(input.subSectionId, 40);
+    if (input.referenceNo !== undefined) payload.referenceNo = clip(input.referenceNo, 80);
+    if (input.titleOrName !== undefined) payload.titleOrName = clip(input.titleOrName, 200);
+    if (input.nicOrRegNo !== undefined) payload.nicOrRegNo = clip(input.nicOrRegNo, 40);
+    if (input.gnDivision !== undefined) payload.gnDivision = clip(input.gnDivision, 100);
+    if (input.recordDate !== undefined) {
+      const { year, month } = deriveYearMonth(input.recordDate);
+      payload.recordDate = clip(input.recordDate, 20);
+      payload.recordYear = year;
+      payload.recordMonth = month;
+    }
+    if (input.numericValue !== undefined) payload.numericValue = Math.max(0, Number(input.numericValue) || 0);
+    if (input.status !== undefined) payload.status = input.status;
+    if (input.remarks !== undefined) payload.remarks = clip(input.remarks, 600);
+    if (input.dynamicFields !== undefined) payload.dynamicFields = sanitizeDynamicFields(input.dynamicFields);
+
+    await updateDoc(doc(db, 'subject_records', id), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteSubjectRecord(id: string): Promise<void> {
+  const path = `subject_records/${id}`;
+  try {
+    await deleteDoc(doc(db, 'subject_records', id));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+// --- Individual Officer Performance & Progress ---
+export type OfficerProgressInput = {
+  sectionId: WorkspaceSectionId;
+  subSectionId: SubSectionId;
+  periodYear: string;
+  periodMonth: string;
+  taskTitle: string;
+  targetCount: number;
+  completedCount: number;
+  status: ProgressStatus;
+  remarks: string;
+  recordDate: string;
+};
+
+export async function listOfficerProgress(): Promise<OfficerProgress[]> {
+  const path = 'officer_progress';
+  try {
+    const q = query(collection(db, path), limit(1500));
+    const snap = await getDocs(q);
+    const items = snap.docs.map((d) => ({ id: d.id, ...d.data() } as OfficerProgress));
+    return items.sort((a, b) => (b.recordDate || '').localeCompare(a.recordDate || ''));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function createOfficerProgress(
+  input: OfficerProgressInput,
+  user: User,
+  identity: ResolvedIdentity
+): Promise<string> {
+  const id = safeId('prg');
+  const path = `officer_progress/${id}`;
+  const target = Math.max(0, Number(input.targetCount) || 0);
+  const completed = Math.max(0, Number(input.completedCount) || 0);
+  const pct =
+    target > 0
+      ? Math.min(100, Math.round((completed / target) * 100))
+      : input.status === 'completed'
+      ? 100
+      : 0;
+
+  try {
+    await setDoc(doc(db, 'officer_progress', id), {
+      officerUid: user.uid,
+      officerName: clip(identity.staffProfile?.displayName || user.displayName || user.email || 'Officer', 150),
+      officerDesignation: clip(identity.staffProfile?.designation || 'Officer', 120),
+      officerRole: clip(identity.effectiveRole, 40),
+      sectionId: clip(input.sectionId, 8),
+      subSectionId: clip(input.subSectionId || 'main', 40),
+      periodYear: clip(input.periodYear || String(new Date().getFullYear()), 8),
+      periodMonth: clip(input.periodMonth || String(new Date().getMonth() + 1).padStart(2, '0'), 8),
+      taskTitle: clip(input.taskTitle, 200),
+      targetCount: target,
+      completedCount: completed,
+      progressPercent: pct,
+      status: input.status,
+      remarks: clip(input.remarks, 500),
+      recordDate: clip(input.recordDate || new Date().toISOString().slice(0, 10), 20),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function updateOfficerProgress(
+  id: string,
+  input: Partial<OfficerProgressInput>
+): Promise<void> {
+  const path = `officer_progress/${id}`;
+  try {
+    const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
+    if (input.sectionId !== undefined) payload.sectionId = clip(input.sectionId, 8);
+    if (input.subSectionId !== undefined) payload.subSectionId = clip(input.subSectionId, 40);
+    if (input.periodYear !== undefined) payload.periodYear = clip(input.periodYear, 8);
+    if (input.periodMonth !== undefined) payload.periodMonth = clip(input.periodMonth, 8);
+    if (input.taskTitle !== undefined) payload.taskTitle = clip(input.taskTitle, 200);
+    if (input.targetCount !== undefined && input.completedCount !== undefined) {
+      const target = Math.max(0, Number(input.targetCount) || 0);
+      const completed = Math.max(0, Number(input.completedCount) || 0);
+      payload.targetCount = target;
+      payload.completedCount = completed;
+      payload.progressPercent = target > 0 ? Math.min(100, Math.round((completed / target) * 100)) : 0;
+    }
+    if (input.status !== undefined) payload.status = input.status;
+    if (input.remarks !== undefined) payload.remarks = clip(input.remarks, 500);
+    if (input.recordDate !== undefined) payload.recordDate = clip(input.recordDate, 20);
+    await updateDoc(doc(db, 'officer_progress', id), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteOfficerProgress(id: string): Promise<void> {
+  const path = `officer_progress/${id}`;
+  try {
+    await deleteDoc(doc(db, 'officer_progress', id));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+// --- Beneficiaries CRUD (66 GN Divisions) ---
 export async function listBeneficiaries(): Promise<Beneficiary[]> {
   const path = 'beneficiaries';
   try {
@@ -457,11 +872,11 @@ export async function deleteWelfareActivity(id: string): Promise<void> {
   }
 }
 
-// --- Staff & 12-Section Access Management ---
+// --- Staff & 8-Branch / 16-Section / Custom Subject Access Management ---
 export async function listStaffMembers(): Promise<StaffMember[]> {
   const path = 'staff';
   try {
-    const q = query(collection(db, path), limit(250));
+    const q = query(collection(db, path), limit(600));
     const snap = await getDocs(q);
     return snap.docs.map((d) => d.data() as StaffMember);
   } catch (err) {
@@ -472,35 +887,72 @@ export async function listStaffMembers(): Promise<StaffMember[]> {
 export async function createStaffProfileByAdmin(params: {
   uid: string;
   email: string;
+  nic?: string;
+  authType?: AuthAccountType;
   displayName: string;
   designation: string;
+  staffDivision?: string;
   photoURL?: string;
   role: StaffRole;
+  assignedBranches?: BranchId[];
   assignedSections: SectionId[];
+  assignedSubSections: SubSectionId[];
+  customOfficerSubjects?: string[];
+  adminReportChapters?: string[];
+  canEditResourceProfile?: boolean;
+  canCompileAdminReport?: boolean;
+  canEditHrPlan?: boolean;
+  canManageOfficeOps?: boolean;
 }): Promise<void> {
   const path = `staff/${params.uid}`;
   const isExec =
     params.role === 'system_admin' ||
     params.role === 'divisional_secretary' ||
-    params.role === 'assistant_ds';
-  const isOfficerEditor = params.role === 'subject_officer' || params.role === 'section_head';
+    params.role === 'assistant_ds' ||
+    params.role === 'administrative_officer';
+  const isOfficerEditor =
+    params.role === 'subject_officer' ||
+    params.role === 'records_officer' ||
+    params.role === 'section_head' ||
+    params.role === 'officer';
 
   try {
     await setDoc(doc(db, 'staff', params.uid), {
       uid: clip(params.uid, 128),
       email: clip(params.email, 200),
+      nic: normalizeNic(params.nic || '').slice(0, 20),
+      authType: params.authType || 'nic_password',
       displayName: clip(params.displayName, 150),
       designation: clip(params.designation || 'Subject Officer', 120),
-      photoURL: clip(params.photoURL, 500),
+      staffDivision: clip(params.staffDivision || 'පාලන අංශය (Administration Division)', 120),
+      photoURL: clip(params.photoURL, 15000),
       role: params.role,
-      assignedSections: isExec ? ALL_SECTION_IDS : params.assignedSections.slice(0, 12),
+      assignedBranches: isExec
+        ? ALL_BRANCH_IDS
+        : Array.isArray(params.assignedBranches)
+        ? params.assignedBranches.slice(0, 8)
+        : [],
+      assignedSections: isExec ? ALL_SECTION_IDS : params.assignedSections.slice(0, 16),
+      assignedSubSections: isExec ? ALL_SUBSECTION_IDS : params.assignedSubSections.slice(0, 80),
+      customOfficerSubjects: Array.isArray(params.customOfficerSubjects)
+        ? params.customOfficerSubjects.map((s) => clip(s, 120)).filter(Boolean).slice(0, 25)
+        : [],
+      adminReportChapters: isExec
+        ? []
+        : Array.isArray(params.adminReportChapters)
+        ? params.adminReportChapters.slice(0, 16)
+        : [],
       status: 'active',
-      canCreateBeneficiary: isOfficerEditor || params.role === 'system_admin',
-      canEditBeneficiary: isOfficerEditor || params.role === 'system_admin',
-      canDeleteBeneficiary: isOfficerEditor || params.role === 'system_admin',
-      canManageWelfare: isOfficerEditor || params.role === 'system_admin',
-      canSyncSheets: params.role === 'section_head' || params.role === 'system_admin',
+      canCreateBeneficiary: isOfficerEditor || isExec,
+      canEditBeneficiary: isOfficerEditor || isExec,
+      canDeleteBeneficiary: isOfficerEditor || isExec,
+      canManageWelfare: isOfficerEditor || isExec,
+      canSyncSheets: params.role === 'section_head' || isExec,
       canExportData: true,
+      canEditResourceProfile: Boolean(params.canEditResourceProfile ?? isExec),
+      canCompileAdminReport: Boolean(params.canCompileAdminReport ?? isExec),
+      canEditHrPlan: Boolean(params.canEditHrPlan ?? (isExec || params.role === 'section_head')),
+      canManageOfficeOps: Boolean(params.canManageOfficeOps ?? isExec),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -516,9 +968,16 @@ export async function updateStaffMember(
       StaffMember,
       | 'displayName'
       | 'designation'
+      | 'staffDivision'
+      | 'nic'
+      | 'authType'
       | 'photoURL'
       | 'role'
+      | 'assignedBranches'
       | 'assignedSections'
+      | 'assignedSubSections'
+      | 'customOfficerSubjects'
+      | 'adminReportChapters'
       | 'status'
       | 'canCreateBeneficiary'
       | 'canEditBeneficiary'
@@ -526,6 +985,10 @@ export async function updateStaffMember(
       | 'canManageWelfare'
       | 'canSyncSheets'
       | 'canExportData'
+      | 'canEditResourceProfile'
+      | 'canCompileAdminReport'
+      | 'canEditHrPlan'
+      | 'canManageOfficeOps'
     >
   >
 ): Promise<void> {
@@ -534,11 +997,35 @@ export async function updateStaffMember(
     const cleanUpdates: Record<string, unknown> = { ...updates, updatedAt: serverTimestamp() };
     if (typeof updates.displayName === 'string') cleanUpdates.displayName = clip(updates.displayName, 150);
     if (typeof updates.designation === 'string') cleanUpdates.designation = clip(updates.designation, 120);
-    if (typeof updates.photoURL === 'string') cleanUpdates.photoURL = clip(updates.photoURL, 500);
+    if (typeof updates.staffDivision === 'string') {
+      cleanUpdates.staffDivision = clip(updates.staffDivision, 120);
+    }
+    if (typeof updates.nic === 'string') cleanUpdates.nic = normalizeNic(updates.nic).slice(0, 20);
+    if (typeof updates.photoURL === 'string') cleanUpdates.photoURL = clip(updates.photoURL, 15000);
+    if (Array.isArray(updates.assignedBranches)) {
+      cleanUpdates.assignedBranches = Array.from(
+        new Set(updates.assignedBranches.map((b) => clip(b, 8)).filter(Boolean))
+      ).slice(0, 8);
+    }
     if (Array.isArray(updates.assignedSections)) {
       cleanUpdates.assignedSections = Array.from(
         new Set(updates.assignedSections.map((s) => clip(s, 10)).filter(Boolean))
-      ).slice(0, 12);
+      ).slice(0, 16);
+    }
+    if (Array.isArray(updates.assignedSubSections)) {
+      cleanUpdates.assignedSubSections = Array.from(
+        new Set(updates.assignedSubSections.map((s) => clip(s, 40)).filter(Boolean))
+      ).slice(0, 80);
+    }
+    if (Array.isArray(updates.customOfficerSubjects)) {
+      cleanUpdates.customOfficerSubjects = Array.from(
+        new Set(updates.customOfficerSubjects.map((s) => clip(s, 120)).filter(Boolean))
+      ).slice(0, 25);
+    }
+    if (Array.isArray(updates.adminReportChapters)) {
+      cleanUpdates.adminReportChapters = Array.from(
+        new Set(updates.adminReportChapters.map((c) => clip(c, 8)).filter(Boolean))
+      ).slice(0, 16);
     }
     await updateDoc(doc(db, 'staff', uid), cleanUpdates);
   } catch (err) {
@@ -550,11 +1037,109 @@ export async function updateOwnPhotoUrl(uid: string, photoURL: string): Promise<
   const path = `staff/${uid}`;
   try {
     await updateDoc(doc(db, 'staff', uid), {
-      photoURL: clip(photoURL, 500),
+      photoURL: clip(photoURL, 15000),
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateOwnProfile(
+  uid: string,
+  profile: { displayName: string; designation: string; photoURL: string }
+): Promise<void> {
+  const path = `staff/${uid}`;
+  try {
+    await updateDoc(doc(db, 'staff', uid), {
+      displayName: clip(profile.displayName || 'Officer', 150),
+      designation: clip(profile.designation || 'Officer', 120),
+      photoURL: clip(profile.photoURL || '', 15000),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+/**
+ * Atomically promotes a target officer to system_admin and demotes the previous
+ * system_admin to a normal subject_officer (when performed by a System Admin).
+ */
+export async function handoverSystemAdminRole(
+  targetUid: string,
+  currentAdminUid: string
+): Promise<void> {
+  const path = `staff/${targetUid}`;
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'staff', targetUid), {
+      role: 'system_admin',
+      status: 'active',
+      assignedBranches: ALL_BRANCH_IDS,
+      assignedSections: ALL_SECTION_IDS,
+      assignedSubSections: ALL_SUBSECTION_IDS,
+      canExportData: true,
+      canEditResourceProfile: true,
+      canCompileAdminReport: true,
+      canEditHrPlan: true,
+      canManageOfficeOps: true,
+      updatedAt: serverTimestamp(),
+    });
+    if (currentAdminUid && currentAdminUid !== targetUid) {
+      batch.update(doc(db, 'staff', currentAdminUid), {
+        role: 'subject_officer',
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function getExternalAppsConfig(): Promise<ExternalAppsConfig> {
+  const path = 'system_settings/external_apps';
+  try {
+    const snap = await getDoc(doc(db, 'system_settings', 'external_apps'));
+    if (!snap.exists()) {
+      return {
+        leaveAppUrl: '',
+        leaveAppLabel: 'Leave Management App',
+        personalFilesAppUrl: '',
+        personalFilesAppLabel: 'Personal Files App',
+      };
+    }
+    const data = snap.data() as Partial<ExternalAppsConfig>;
+    return {
+      leaveAppUrl: data.leaveAppUrl || '',
+      leaveAppLabel: data.leaveAppLabel || 'Leave Management App',
+      personalFilesAppUrl: data.personalFilesAppUrl || '',
+      personalFilesAppLabel: data.personalFilesAppLabel || 'Personal Files App',
+      updatedByUid: data.updatedByUid,
+      updatedAt: data.updatedAt,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+}
+
+export async function saveExternalAppsConfig(
+  config: Pick<ExternalAppsConfig, 'leaveAppUrl' | 'leaveAppLabel' | 'personalFilesAppUrl' | 'personalFilesAppLabel'>,
+  user: User
+): Promise<void> {
+  const path = 'system_settings/external_apps';
+  try {
+    await setDoc(doc(db, 'system_settings', 'external_apps'), {
+      leaveAppUrl: clip((config.leaveAppUrl || '').trim(), 500),
+      leaveAppLabel: clip((config.leaveAppLabel || 'Leave Management App').trim(), 120),
+      personalFilesAppUrl: clip((config.personalFilesAppUrl || '').trim(), 500),
+      personalFilesAppLabel: clip((config.personalFilesAppLabel || 'Personal Files App').trim(), 120),
+      updatedByUid: user.uid,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
   }
 }
 
@@ -608,7 +1193,7 @@ export async function removeSuperAdmin(uid: string): Promise<void> {
   }
 }
 
-// --- Voluntary Organizations / NGOs CRUD (Act No. 31 of 1980) ---
+// --- Voluntary Organizations / NGOs CRUD ---
 export async function listVoluntaryOrgs(): Promise<VoluntaryOrg[]> {
   const path = 'voluntary_orgs';
   try {
@@ -792,7 +1377,7 @@ export async function getSheetSetting(docId = 'sheet_config'): Promise<SystemSet
 export async function listAllSheetSettings(): Promise<Record<string, SystemSetting>> {
   const path = 'system_settings';
   try {
-    const q = query(collection(db, path), limit(25));
+    const q = query(collection(db, path), limit(40));
     const snap = await getDocs(q);
     const out: Record<string, SystemSetting> = {};
     snap.docs.forEach((d) => {
@@ -828,5 +1413,247 @@ export async function saveSheetSetting(
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+// --- Governance Plans, Resource Profile, HR Plan, Office Ops ---
+export type GovernancePlanInput = {
+  moduleId: GovernanceModuleId;
+  subCategory?: string;
+  planYear: string;
+  divisionName: string;
+  titleOrItem: string;
+  fields: Record<string, string>;
+  status: GovernancePlanStatus;
+};
+
+function sanitizeGovernanceFields(raw: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  const entries = Object.entries(raw || {}).slice(0, 45);
+  for (const [k, v] of entries) {
+    const key = clip(k, 120);
+    if (!key) continue;
+    out[key] = clip(v, 1000);
+  }
+  return out;
+}
+
+export async function listGovernancePlans(
+  moduleId?: GovernanceModuleId
+): Promise<GovernancePlanRecord[]> {
+  const path = 'governance_plans';
+  try {
+    const q = moduleId
+      ? query(collection(db, path), where('moduleId', '==', moduleId), limit(1500))
+      : query(collection(db, path), limit(2500));
+    const snap = await getDocs(q);
+    const items = snap.docs.map((d) => ({ id: d.id, ...d.data() } as GovernancePlanRecord));
+    return items.sort((a, b) => {
+      const yCmp = (b.planYear || '').localeCompare(a.planYear || '');
+      if (yCmp !== 0) return yCmp;
+      return (a.titleOrItem || '').localeCompare(b.titleOrItem || '');
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function createGovernancePlan(
+  input: GovernancePlanInput,
+  user: User,
+  submitterName: string,
+  submitterDesignation: string
+): Promise<string> {
+  const id = safeId('gov');
+  const path = `governance_plans/${id}`;
+  try {
+    await setDoc(doc(db, 'governance_plans', id), {
+      moduleId: clip(input.moduleId, 32),
+      subCategory: clip(input.subCategory || '', 64),
+      planYear: clip(input.planYear || String(new Date().getFullYear()), 16),
+      divisionName: clip(input.divisionName || 'පාලන අංශය (Administration Division)', 120),
+      titleOrItem: clip(input.titleOrItem || 'Untitled Entry', 240),
+      fields: sanitizeGovernanceFields(input.fields),
+      status: input.status || 'draft',
+      submittedByUid: user.uid,
+      submittedByName: clip(submitterName || user.displayName || user.email || 'Officer', 150),
+      submittedByDesignation: clip(submitterDesignation || 'Officer', 120),
+      updatedByUid: user.uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function batchCreateGovernancePlans(
+  rows: GovernancePlanInput[],
+  user: User,
+  submitterName: string,
+  submitterDesignation: string
+): Promise<number> {
+  const path = 'governance_plans';
+  try {
+    let imported = 0;
+    const chunkSize = 200;
+    for (let i = 0; i < rows.length; i += chunkSize) {
+      const chunk = rows.slice(i, i + chunkSize);
+      const batch = writeBatch(db);
+      for (const input of chunk) {
+        const id = safeId('gov');
+        batch.set(doc(db, 'governance_plans', id), {
+          moduleId: clip(input.moduleId, 32),
+          subCategory: clip(input.subCategory || '', 64),
+          planYear: clip(input.planYear || String(new Date().getFullYear()), 16),
+          divisionName: clip(input.divisionName || 'පාලන අංශය (Administration Division)', 120),
+          titleOrItem: clip(input.titleOrItem || `Item ${imported + 1}`, 240),
+          fields: sanitizeGovernanceFields(input.fields),
+          status: input.status || 'submitted',
+          submittedByUid: user.uid,
+          submittedByName: clip(submitterName || user.displayName || user.email || 'Officer', 150),
+          submittedByDesignation: clip(submitterDesignation || 'Officer', 120),
+          updatedByUid: user.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        imported++;
+      }
+      await batch.commit();
+    }
+    return imported;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function updateGovernancePlan(
+  id: string,
+  input: Partial<GovernancePlanInput>,
+  user: User
+): Promise<void> {
+  const path = `governance_plans/${id}`;
+  try {
+    const payload: Record<string, unknown> = {
+      updatedByUid: user.uid,
+      updatedAt: serverTimestamp(),
+    };
+    if (input.subCategory !== undefined) payload.subCategory = clip(input.subCategory, 64);
+    if (input.planYear !== undefined) payload.planYear = clip(input.planYear, 16);
+    if (input.divisionName !== undefined) payload.divisionName = clip(input.divisionName, 120);
+    if (input.titleOrItem !== undefined) payload.titleOrItem = clip(input.titleOrItem, 240);
+    if (input.fields !== undefined) payload.fields = sanitizeGovernanceFields(input.fields);
+    if (input.status !== undefined) payload.status = input.status;
+    await updateDoc(doc(db, 'governance_plans', id), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteGovernancePlan(id: string): Promise<void> {
+  const path = `governance_plans/${id}`;
+  try {
+    await deleteDoc(doc(db, 'governance_plans', id));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function batchDeleteGovernancePlans(ids: string[]): Promise<number> {
+  const path = 'governance_plans';
+  try {
+    let deleted = 0;
+    const chunkSize = 200;
+    for (let i = 0; i < ids.length; i += chunkSize) {
+      const chunk = ids.slice(i, i + chunkSize);
+      const batch = writeBatch(db);
+      for (const id of chunk) {
+        batch.delete(doc(db, 'governance_plans', id));
+        deleted++;
+      }
+      await batch.commit();
+    }
+    return deleted;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+// --- Annual Administration Report (16 Official Chapters) ---
+export async function listAdminReportChapters(reportYear?: string): Promise<AdminReportChapter[]> {
+  const path = 'admin_report_chapters';
+  try {
+    const q = reportYear
+      ? query(collection(db, path), where('reportYear', '==', reportYear), limit(50))
+      : query(collection(db, path), limit(200));
+    const snap = await getDocs(q);
+    const items = snap.docs.map((d) => ({ id: d.id, ...d.data() } as AdminReportChapter));
+    return items.sort((a, b) => (a.chapterNo || '').localeCompare(b.chapterNo || ''));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function saveAdminReportChapter(
+  chapter: {
+    reportYear: string;
+    chapterNo: string;
+    chapterTitle: string;
+    divisionName: string;
+    narrativeText: string;
+    columns: SectionFieldDefinition[];
+    rows: Array<Record<string, string>>;
+    status: AdminReportStatus;
+    assignedUid?: string;
+    assignedName?: string;
+    finalApprovedBy?: string;
+  },
+  user: User,
+  actorName: string,
+  actorDesignation: string
+): Promise<string> {
+  const safeYear = clip(chapter.reportYear || String(new Date().getFullYear()), 8).replace(/[^0-9A-Za-z_-]/g, '');
+  const safeChap = clip(chapter.chapterNo || '01', 8).replace(/[^0-9A-Za-z_-]/g, '');
+  const id = `rep_${safeYear}_${safeChap}`;
+  const path = `admin_report_chapters/${id}`;
+  try {
+    const cleanCols = (chapter.columns || []).slice(0, 30).map((col, idx) => ({
+      key: clip(col.key || `col_${idx}`, 64),
+      label: clip(col.label || `Field ${idx + 1}`, 120),
+      fieldType: col.fieldType === 'number' || col.fieldType === 'date' ? col.fieldType : 'text',
+      isCustom: Boolean(col.isCustom),
+    }));
+    const cleanRows = (chapter.rows || []).slice(0, 400).map((r) => sanitizeGovernanceFields(r));
+
+    await setDoc(doc(db, 'admin_report_chapters', id), {
+      reportYear: clip(chapter.reportYear, 8),
+      chapterNo: clip(chapter.chapterNo, 8),
+      chapterTitle: clip(chapter.chapterTitle, 240),
+      divisionName: clip(chapter.divisionName, 120),
+      narrativeText: clip(chapter.narrativeText, 25000),
+      columns: cleanCols,
+      rows: cleanRows,
+      status: chapter.status || 'draft',
+      assignedUid: clip(chapter.assignedUid || '', 128),
+      assignedName: clip(chapter.assignedName || '', 150),
+      finalApprovedBy: clip(chapter.finalApprovedBy || '', 150),
+      updatedByUid: user.uid,
+      updatedByName: clip(actorName || user.displayName || user.email || 'Officer', 150),
+      updatedByDesignation: clip(actorDesignation || 'Officer', 120),
+      updatedAt: serverTimestamp(),
+    });
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteAdminReportChapter(id: string): Promise<void> {
+  const path = `admin_report_chapters/${id}`;
+  try {
+    await deleteDoc(doc(db, 'admin_report_chapters', id));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
   }
 }

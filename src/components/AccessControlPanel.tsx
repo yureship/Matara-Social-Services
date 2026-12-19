@@ -1,13 +1,21 @@
 import React, { useState } from 'react';
 import {
+  BookOpen,
+  Building2,
   Camera,
   Check,
+  ChevronDown,
+  ChevronRight,
+  Download,
   EyeOff,
+  FileSpreadsheet,
   KeyRound,
   Mail,
+  Search,
   Shield,
   ShieldAlert,
   Trash2,
+  Upload,
   UserCheck,
   UserPlus,
   X,
@@ -15,18 +23,38 @@ import {
 import {
   AppLanguage,
   AuditLogEntry,
+  BranchId,
   SectionId,
   StaffMember,
   StaffRole,
   StaffStatus,
+  SubSectionId,
   SuperAdminRecord,
 } from '../types';
 import {
+  ALL_BRANCH_IDS,
   ALL_SECTION_IDS,
+  ALL_SUBSECTION_IDS,
   BOOTSTRAP_SUPER_ADMIN_EMAIL,
-  SERVICE_SECTIONS_12,
+  DS_BRANCHES_8,
+  DS_DIVISIONS,
+  isExecutiveRole,
+  isSyntheticNicEmail,
+  normalizeNic,
+  SERVICE_SECTIONS_16,
   STAFF_ROLE_LABELS,
 } from '../utils/sriLankaUtils';
+import {
+  DS_PDF_STAFF_ROSTER,
+  mapDivisionStringToBranchesAndSections,
+  PdfStaffSeedEntry,
+} from '../utils/dsStaffDirectoryData';
+import { ADMIN_REPORT_CHAPTERS_16 } from '../utils/dsGovernanceTemplates';
+import {
+  compressProfileImageToDataUrl,
+  exportRowsToExcelXlsx,
+  parseUploadedExcelFile,
+} from '../utils/exportAndExcelUtils';
 import { t } from '../utils/i18n';
 import { ConfirmDialog } from './ConfirmDialog';
 
@@ -44,9 +72,15 @@ interface AccessControlPanelProps {
         StaffMember,
         | 'displayName'
         | 'designation'
+        | 'staffDivision'
+        | 'nic'
         | 'photoURL'
         | 'role'
+        | 'assignedBranches'
         | 'assignedSections'
+        | 'assignedSubSections'
+        | 'customOfficerSubjects'
+        | 'adminReportChapters'
         | 'status'
         | 'canCreateBeneficiary'
         | 'canEditBeneficiary'
@@ -54,31 +88,61 @@ interface AccessControlPanelProps {
         | 'canManageWelfare'
         | 'canSyncSheets'
         | 'canExportData'
+        | 'canEditResourceProfile'
+        | 'canCompileAdminReport'
+        | 'canEditHrPlan'
+        | 'canManageOfficeOps'
       >
     >
   ) => Promise<void>;
   onProvisionOfficer: (params: {
+    nic: string;
     email: string;
     tempPassword: string;
     displayName: string;
     designation: string;
+    staffDivision?: string;
     photoURL?: string;
     role: StaffRole;
+    assignedBranches?: BranchId[];
     assignedSections: SectionId[];
+    assignedSubSections: SubSectionId[];
+    customOfficerSubjects?: string[];
+    adminReportChapters?: string[];
+    canEditResourceProfile?: boolean;
+    canCompileAdminReport?: boolean;
+    canEditHrPlan?: boolean;
+    canManageOfficeOps?: boolean;
   }) => Promise<void>;
   onSendPasswordReset: (staff: StaffMember) => Promise<void>;
   onDeleteStaff: (staff: StaffMember) => Promise<void>;
+  onHandoverSystemAdmin?: (targetStaff: StaffMember) => Promise<void>;
   onAddSuperAdmin: (uid: string, email: string, displayName: string) => Promise<void>;
   onRemoveSuperAdmin: (record: SuperAdminRecord) => Promise<void>;
 }
 
 const ASSIGNABLE_ROLES: StaffRole[] = [
   'subject_officer',
+  'records_officer',
   'section_head',
-  'divisional_secretary',
+  'administrative_officer',
   'assistant_ds',
+  'divisional_secretary',
   'system_admin',
 ];
+
+interface ParsedBulkStaffRow {
+  nic: string;
+  email: string;
+  tempPassword: string;
+  displayName: string;
+  designation: string;
+  staffDivision: string;
+  role: StaffRole;
+  assignedBranches: BranchId[];
+  assignedSections: SectionId[];
+  customOfficerSubjects: string[];
+}
 
 export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
   currentUserUid,
@@ -91,931 +155,2236 @@ export const AccessControlPanel: React.FC<AccessControlPanelProps> = ({
   onProvisionOfficer,
   onSendPasswordReset,
   onDeleteStaff,
+  onHandoverSystemAdmin,
   onAddSuperAdmin,
   onRemoveSuperAdmin,
 }) => {
-  const [subView, setSubView] = useState<'officers' | 'provision' | 'audit' | 'vault'>('officers');
-  const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
-  const [busyUid, setBusyUid] = useState<string | null>(null);
+  const [subTab, setSubTab] = useState<'officers' | 'logs' | 'super'>('officers');
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  // Photo URL inline modal
-  const [photoModalStaff, setPhotoModalStaff] = useState<StaffMember | null>(null);
-  const [photoInput, setPhotoInput] = useState('');
+  // Edit officer profile (Name, Designation, Division, NIC, Photo)
+  const [editingProfileUid, setEditingProfileUid] = useState<string | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editDesignation, setEditDesignation] = useState('');
+  const [editDivision, setEditDivision] = useState<string>(DS_DIVISIONS[0]);
+  const [editNic, setEditNic] = useState('');
+  const [editPhoto, setEditPhoto] = useState('');
 
-  // Provision Officer Form
-  const [provName, setProvName] = useState('');
-  const [provEmail, setProvEmail] = useState('');
-  const [provPassword, setProvPassword] = useState('');
-  const [provDesignation, setProvDesignation] = useState('සමාජ සේවා නිලධාරී (Social Services Officer)');
-  const [provPhoto, setProvPhoto] = useState('');
-  const [provRole, setProvRole] = useState<StaffRole>('subject_officer');
-  const [provSections, setProvSections] = useState<SectionId[]>(['01', '02']);
-  const [provBusy, setProvBusy] = useState(false);
+  // Expand sections & Admin Report chapters matrix per officer
+  const [expandedStaffSections, setExpandedStaffSections] = useState<Record<string, SectionId | null>>({});
+  const [expandedChaptersUid, setExpandedChaptersUid] = useState<Record<string, boolean>>({});
 
-  // Super Admin Vault Form
+  // Provision new officer account
+  const [showCreateForm, setShowCreateForm] = useState(false);
+  const [newNic, setNewNic] = useState('');
+  const [newEmail, setNewEmail] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [newName, setNewName] = useState('');
+  const [newDesignation, setNewDesignation] = useState('විෂය නිලධාරී (Subject Officer)');
+  const [newDivision, setNewDivision] = useState<string>(DS_DIVISIONS[0]);
+  const [newPhoto, setNewPhoto] = useState('');
+  const [newRole, setNewRole] = useState<StaffRole>('subject_officer');
+  const [newBranches, setNewBranches] = useState<BranchId[]>([]);
+  const [newSections, setNewSections] = useState<SectionId[]>(['14']);
+  const [newSubSections, setNewSubSections] = useState<SubSectionId[]>(['14a']);
+  const [newCustomSubjects, setNewCustomSubjects] = useState<string[]>([]);
+  const [newSubjectInput, setNewSubjectInput] = useState('');
+  const [creating, setCreating] = useState(false);
+
+  // Per-officer custom subject input draft
+  const [subjectDraftByUid, setSubjectDraftByUid] = useState<Record<string, string>>({});
+
+  // Bulk Staff Excel / CSV Importer + Official PDF Roster Seeder state
+  const [showBulkImport, setShowBulkImport] = useState(false);
+  const [bulkParsedRows, setBulkParsedRows] = useState<ParsedBulkStaffRow[]>([]);
+  const [bulkFileName, setBulkFileName] = useState('');
+  const [bulkImporting, setBulkImporting] = useState(false);
+  const [bulkProgress, setBulkProgress] = useState({ done: 0, total: 0 });
+  const [bulkSummary, setBulkSummary] = useState<{ created: number; skipped: string[] } | null>(null);
+  const [showPdfRoster, setShowPdfRoster] = useState(false);
+  const [pdfTempPassword, setPdfTempPassword] = useState('Matara@2026');
+  const [pdfBranchFilter, setPdfBranchFilter] = useState<string>('all');
+  const [pdfSearchQuery, setPdfSearchQuery] = useState('');
+  const [pdfSelectedNics, setPdfSelectedNics] = useState<Set<string>>(() => new Set());
+
+  // Officer search & branch filter
+  const [officerSearch, setOfficerSearch] = useState('');
+  const [officerBranchFilter, setOfficerBranchFilter] = useState<string>('all');
+  const [showSsMatrixByUid, setShowSsMatrixByUid] = useState<Record<string, boolean>>({});
+
+  // Hidden Super Admin addition
   const [saUid, setSaUid] = useState('');
   const [saEmail, setSaEmail] = useState('');
   const [saName, setSaName] = useState('');
-  const [saNotice, setSaNotice] = useState<string | null>(null);
+  const [addingSa, setAddingSa] = useState(false);
 
-  const [confirmDeleteStaff, setConfirmDeleteStaff] = useState<StaffMember | null>(null);
-  const [confirmRemoveSa, setConfirmRemoveSa] = useState<SuperAdminRecord | null>(null);
+  const [confirmState, setConfirmState] = useState<{
+    title: string;
+    message: string;
+    confirmLabel?: string;
+    variant?: 'danger' | 'warning' | 'primary';
+    onConfirm: () => Promise<void>;
+  } | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
-  const togglePerm = async (
+  const sortedStaff = [...staffMembers].sort((a, b) => {
+    const order: Record<StaffStatus, number> = { pending: 0, active: 1, suspended: 2 };
+    if (order[a.status] !== order[b.status]) return order[a.status] - order[b.status];
+    return a.displayName.localeCompare(b.displayName);
+  });
+
+  const filteredStaff = sortedStaff.filter((s) => {
+    if (officerBranchFilter !== 'all') {
+      const brs = Array.isArray(s.assignedBranches) ? s.assignedBranches : [];
+      if (officerBranchFilter === 'social_services') {
+        const hasSs = (Array.isArray(s.assignedSections) && s.assignedSections.length > 0) ||
+          (s.staffDivision || '').toLowerCase().includes('social');
+        if (!hasSs) return false;
+      } else if (!brs.includes(officerBranchFilter as BranchId)) {
+        return false;
+      }
+    }
+    const q = officerSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      (s.displayName || '').toLowerCase().includes(q) ||
+      (s.nic || '').toLowerCase().includes(q) ||
+      (s.email || '').toLowerCase().includes(q) ||
+      (s.designation || '').toLowerCase().includes(q) ||
+      (s.staffDivision || '').toLowerCase().includes(q)
+    );
+  });
+
+  const handlePhotoFileUpload = async (file: File, setter: (url: string) => void) => {
+    try {
+      const compressed = await compressProfileImageToDataUrl(file);
+      setter(compressed);
+    } catch (err) {
+      setToast({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Failed to process image.',
+      });
+    }
+  };
+
+  const handleTogglePerm = async (
     staff: StaffMember,
-    key:
+    field:
       | 'canCreateBeneficiary'
       | 'canEditBeneficiary'
       | 'canDeleteBeneficiary'
       | 'canManageWelfare'
       | 'canSyncSheets'
       | 'canExportData'
+      | 'canEditResourceProfile'
+      | 'canCompileAdminReport'
+      | 'canEditHrPlan'
+      | 'canManageOfficeOps'
   ) => {
-    await onUpdateStaff(staff.uid, { [key]: !staff[key] });
-  };
-
-  const handleToggleSectionForStaff = async (staff: StaffMember, sectionId: SectionId) => {
-    const current = Array.isArray(staff.assignedSections) ? staff.assignedSections : [];
-    const exists = current.includes(sectionId);
-    const next = exists ? current.filter((s) => s !== sectionId) : [...current, sectionId];
-    await onUpdateStaff(staff.uid, { assignedSections: next.sort() });
-  };
-
-  const handleRoleChange = async (staff: StaffMember, newRole: StaffRole) => {
-    const isExec =
-      newRole === 'system_admin' ||
-      newRole === 'divisional_secretary' ||
-      newRole === 'assistant_ds';
-    const isOfficerOrHead = newRole === 'subject_officer' || newRole === 'section_head';
-
-    await onUpdateStaff(staff.uid, {
-      role: newRole,
-      assignedSections: isExec
-        ? ALL_SECTION_IDS
-        : Array.isArray(staff.assignedSections) && staff.assignedSections.length > 0
-        ? staff.assignedSections
-        : ['01'],
-      ...(isOfficerOrHead
-        ? {
-            canCreateBeneficiary: true,
-            canEditBeneficiary: true,
-            canDeleteBeneficiary: true,
-            canManageWelfare: true,
-            canExportData: true,
-          }
-        : {}),
-    });
-  };
-
-  const handleResetPassword = async (staff: StaffMember) => {
-    setBusyUid(staff.uid);
-    setNotice(null);
+    setBusyId(staff.uid);
     try {
-      await onSendPasswordReset(staff);
-      setNotice({
-        type: 'ok',
-        text: t(
+      await onUpdateStaff(staff.uid, { [field]: !staff[field] });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleToggleReportChapter = async (staff: StaffMember, chapterNo: string) => {
+    setBusyId(staff.uid);
+    try {
+      const current = Array.isArray(staff.adminReportChapters) ? staff.adminReportChapters : [];
+      const exists = current.includes(chapterNo);
+      const next = exists
+        ? current.filter((c) => c !== chapterNo)
+        : [...current, chapterNo].sort();
+      await onUpdateStaff(staff.uid, { adminReportChapters: next });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleRoleChange = async (staff: StaffMember, role: StaffRole) => {
+    // System Admin handover rule: non-Super-Admin promoting another officer to system_admin
+    // automatically demotes themselves back to normal user (subject_officer).
+    if (!isSuperAdmin && role === 'system_admin' && staff.uid !== currentUserUid && onHandoverSystemAdmin) {
+      setConfirmState({
+        title: t(
           lang,
-          `${staff.email} වෙත මුරපදය වෙනස් කිරීමේ Email පණිවිඩය යවන ලදී.`,
-          `Password reset email sent to ${staff.email}.`,
-          `${staff.email} க்கு கடவுச்சொல் மீட்டமைப்பு மின்னஞ்சல் அனுப்பப்பட்டது.`
+          'System Admin භූමිකාව පැවරීම (Handover)',
+          'Hand Over System Admin Role?',
+          'கணினி நிர்வாகி பதவியை மாற்றவா?'
         ),
+        message: t(
+          lang,
+          `${staff.displayName} නව System Admin ලෙස පත් කළ විට, ඔබගේ ගිණුම ස්වයංක්‍රීයව සාමාන්‍ය නිලධාරියෙකු (Normal User / Subject Officer) බවට පත් වේ. ඉදිරියට යන්නද?`,
+          `Promoting ${staff.displayName} to System Admin will automatically deactivate your System Admin privileges and convert your account to a normal Subject Officer. Continue?`,
+          `${staff.displayName} ஐ கணினி நிர்வாகியாக நியமிக்கும்போது உங்கள் கணக்கு சாதாரண உத்தியோகத்தராக மாற்றப்படும்.`
+        ),
+        confirmLabel: t(lang, 'ඔව්, පවරන්න', 'Confirm Handover', 'உறுதி செய்'),
+        variant: 'warning',
+        onConfirm: async () => {
+          setBusyId(staff.uid);
+          try {
+            await onHandoverSystemAdmin(staff);
+          } finally {
+            setBusyId(null);
+          }
+        },
       });
-    } catch (err) {
-      setNotice({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Failed to send password reset email.',
+      return;
+    }
+
+    setBusyId(staff.uid);
+    try {
+      const isExec = isExecutiveRole(role);
+      const isOfficerEditor =
+        role === 'subject_officer' || role === 'records_officer' || role === 'section_head';
+
+      await onUpdateStaff(staff.uid, {
+        role,
+        ...(isExec
+          ? {
+              assignedBranches: ALL_BRANCH_IDS,
+              assignedSections: ALL_SECTION_IDS,
+              assignedSubSections: ALL_SUBSECTION_IDS,
+              canExportData: true,
+              canEditResourceProfile: true,
+              canCompileAdminReport: true,
+              canEditHrPlan: true,
+              canManageOfficeOps: true,
+            }
+          : isOfficerEditor
+          ? {
+              canCreateBeneficiary: true,
+              canEditBeneficiary: true,
+              canDeleteBeneficiary: true,
+              canManageWelfare: true,
+              canExportData: true,
+            }
+          : {}),
       });
     } finally {
-      setBusyUid(null);
+      setBusyId(null);
+    }
+  };
+
+  const handleStatusChange = async (staff: StaffMember, status: StaffStatus) => {
+    setBusyId(staff.uid);
+    try {
+      const updates: Parameters<AccessControlPanelProps['onUpdateStaff']>[1] = { status };
+      if (status === 'active' && !staff.canExportData) {
+        updates.canExportData = true;
+        if (
+          staff.role === 'subject_officer' ||
+          staff.role === 'records_officer' ||
+          staff.role === 'section_head'
+        ) {
+          updates.canCreateBeneficiary = true;
+          updates.canEditBeneficiary = true;
+          updates.canDeleteBeneficiary = true;
+          updates.canManageWelfare = true;
+        }
+      }
+      await onUpdateStaff(staff.uid, updates);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleToggleSection = async (staff: StaffMember, sectionId: SectionId) => {
+    setBusyId(staff.uid);
+    try {
+      const secDef = SERVICE_SECTIONS_16.find((s) => s.id === sectionId);
+      const current = Array.isArray(staff.assignedSections) ? staff.assignedSections : [];
+      const currentSubs = Array.isArray(staff.assignedSubSections) ? staff.assignedSubSections : [];
+      const exists = current.includes(sectionId);
+      const nextSections = exists ? current.filter((s) => s !== sectionId) : [...current, sectionId];
+
+      // Also sync sub-sections belonging to this section
+      const secSubIds = secDef ? secDef.subSections.map((sub) => sub.id) : [];
+      const nextSubs = exists
+        ? currentSubs.filter((subId) => !secSubIds.includes(subId))
+        : Array.from(new Set([...currentSubs, ...secSubIds]));
+
+      await onUpdateStaff(staff.uid, {
+        assignedSections: nextSections,
+        assignedSubSections: nextSubs,
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleToggleBranch = async (staff: StaffMember, branchId: BranchId) => {
+    setBusyId(staff.uid);
+    try {
+      const current = Array.isArray(staff.assignedBranches) ? staff.assignedBranches : [];
+      const next = current.includes(branchId)
+        ? current.filter((b) => b !== branchId)
+        : [...current, branchId];
+      await onUpdateStaff(staff.uid, { assignedBranches: next });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleAddCustomSubject = async (staff: StaffMember) => {
+    const raw = (subjectDraftByUid[staff.uid] || '').trim();
+    if (!raw) return;
+    setBusyId(staff.uid);
+    try {
+      const current = Array.isArray(staff.customOfficerSubjects) ? staff.customOfficerSubjects : [];
+      if (current.includes(raw)) {
+        setSubjectDraftByUid((prev) => ({ ...prev, [staff.uid]: '' }));
+        return;
+      }
+      await onUpdateStaff(staff.uid, {
+        customOfficerSubjects: [...current, raw].slice(0, 25),
+      });
+      setSubjectDraftByUid((prev) => ({ ...prev, [staff.uid]: '' }));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleRemoveCustomSubject = async (staff: StaffMember, subject: string) => {
+    setBusyId(staff.uid);
+    try {
+      const current = Array.isArray(staff.customOfficerSubjects) ? staff.customOfficerSubjects : [];
+      await onUpdateStaff(staff.uid, {
+        customOfficerSubjects: current.filter((s) => s !== subject),
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleToggleSubSection = async (
+    staff: StaffMember,
+    parentSectionId: SectionId,
+    subSectionId: SubSectionId
+  ) => {
+    setBusyId(staff.uid);
+    try {
+      const currentSubs = Array.isArray(staff.assignedSubSections) ? staff.assignedSubSections : [];
+      const currentSecs = Array.isArray(staff.assignedSections) ? staff.assignedSections : [];
+      const exists = currentSubs.includes(subSectionId);
+      const nextSubs = exists
+        ? currentSubs.filter((id) => id !== subSectionId)
+        : [...currentSubs, subSectionId];
+
+      const secDef = SERVICE_SECTIONS_16.find((s) => s.id === parentSectionId);
+      const siblingIds = secDef ? secDef.subSections.map((s) => s.id) : [];
+      const hasAnySibling = siblingIds.some((id) => nextSubs.includes(id));
+
+      let nextSecs = currentSecs;
+      if (hasAnySibling && !currentSecs.includes(parentSectionId)) {
+        nextSecs = [...currentSecs, parentSectionId];
+      } else if (!hasAnySibling && siblingIds.length > 0) {
+        nextSecs = currentSecs.filter((id) => id !== parentSectionId);
+      }
+
+      await onUpdateStaff(staff.uid, {
+        assignedSections: nextSecs,
+        assignedSubSections: nextSubs,
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const startEditProfile = (staff: StaffMember) => {
+    setEditingProfileUid(staff.uid);
+    setEditName(staff.displayName);
+    setEditDesignation(staff.designation);
+    setEditDivision(staff.staffDivision || DS_DIVISIONS[0]);
+    setEditNic(staff.nic || '');
+    setEditPhoto(staff.photoURL || '');
+  };
+
+  const saveEditProfile = async (uid: string) => {
+    setBusyId(uid);
+    try {
+      await onUpdateStaff(uid, {
+        displayName: editName.trim() || 'Officer',
+        designation: editDesignation.trim() || 'Subject Officer',
+        staffDivision: editDivision.trim() || DS_DIVISIONS[0],
+        nic: editNic.trim(),
+        photoURL: editPhoto.trim(),
+      });
+      setEditingProfileUid(null);
+      setToast({
+        type: 'ok',
+        text: t(lang, 'නිලධාරී තොරතුරු යාවත්කාලීන කරන ලදී.', 'Officer profile updated.', 'உத்தியோகத்தர் விவரம் புதுப்பிக்கப்பட்டது.'),
+      });
+    } catch (err) {
+      setToast({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Failed to update profile.',
+      });
+    } finally {
+      setBusyId(null);
     }
   };
 
   const handleProvisionSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!provName.trim() || !provEmail.trim() || provPassword.length < 6) {
-      setNotice({
+    if ((!newNic.trim() && !newEmail.trim()) || !newPassword || !newName.trim()) {
+      setToast({
         type: 'err',
         text: t(
           lang,
-          'නම, Email සහ අවම වශයෙන් අක්ෂර 6ක මුරපදයක් ඇතුළත් කරන්න.',
-          'Name, Email, and a password of at least 6 characters are required.',
-          'பெயர், மின்னஞ்சல் மற்றும் குறைந்தது 6 எழுத்து கடவுச்சொல் தேவை.'
+          'NIC අංකය (හෝ Email), නම සහ මුරපදය ඇතුළත් කරන්න.',
+          'Please provide NIC (or Email), Full Name, and Password.',
+          'NIC (அல்லது மின்னஞ்சல்), பெயர் மற்றும் கடவுச்சொல்லை உள்ளிடவும்.'
         ),
       });
       return;
     }
-    setProvBusy(true);
-    setNotice(null);
+    setCreating(true);
+    setToast(null);
     try {
-      const isExec =
-        provRole === 'system_admin' ||
-        provRole === 'divisional_secretary' ||
-        provRole === 'assistant_ds';
+      const execFlag = isExecutiveRole(newRole);
       await onProvisionOfficer({
-        email: provEmail.trim(),
-        tempPassword: provPassword,
-        displayName: provName.trim(),
-        designation: provDesignation.trim(),
-        photoURL: provPhoto.trim(),
-        role: provRole,
-        assignedSections: isExec ? ALL_SECTION_IDS : provSections,
+        nic: newNic.trim(),
+        email: newEmail.trim(),
+        tempPassword: newPassword,
+        displayName: newName.trim(),
+        designation: newDesignation.trim() || STAFF_ROLE_LABELS[newRole].si,
+        staffDivision: newDivision,
+        photoURL: newPhoto.trim(),
+        role: newRole,
+        assignedBranches: execFlag ? ALL_BRANCH_IDS : newBranches,
+        assignedSections: execFlag ? ALL_SECTION_IDS : newSections,
+        assignedSubSections: execFlag ? ALL_SUBSECTION_IDS : newSubSections,
+        customOfficerSubjects: newCustomSubjects,
+        canEditResourceProfile: execFlag,
+        canCompileAdminReport: execFlag,
+        canEditHrPlan: execFlag || newRole === 'section_head',
+        canManageOfficeOps: execFlag,
       });
-      setNotice({
+      setNewNic('');
+      setNewEmail('');
+      setNewPassword('');
+      setNewName('');
+      setNewPhoto('');
+      setNewCustomSubjects([]);
+      setNewSubjectInput('');
+      setShowCreateForm(false);
+      setToast({
         type: 'ok',
         text: t(
           lang,
-          `${provName.trim()} (${provEmail.trim()}) සාර්ථකව සක්‍රිය කර තහවුරු කිරීමේ Email යවන ලදී.`,
-          `Created active officer account for ${provName.trim()} (${provEmail.trim()}) and sent verification email.`,
-          `${provName.trim()} (${provEmail.trim()}) கணக்கு உருவாக்கப்பட்டு சரிபார்ப்பு மின்னஞ்சல் அனுப்பப்பட்டது.`
+          'නව නිලධාරී ගිණුම සාදා අදාළ විෂය කොටස් වෙත ප්‍රවේශය ලබා දෙන ලදී. දැන් එම NIC සහ මුරපදයෙන් පිවිසිය හැක.',
+          'Officer account provisioned! They can now sign in immediately using NIC & Password.',
+          'புதிய உத்தியோகத்தர் கணக்கு உருவாக்கப்பட்டது.'
         ),
       });
-      setProvName('');
-      setProvEmail('');
-      setProvPassword('');
-      setProvPhoto('');
-      setSubView('officers');
     } catch (err) {
-      setNotice({
+      setToast({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Failed to provision officer account.',
+        text: err instanceof Error ? err.message : 'Failed to create officer account.',
       });
     } finally {
-      setProvBusy(false);
+      setCreating(false);
     }
+  };
+
+  const handleDownloadBulkSample = () => {
+    exportRowsToExcelXlsx({
+      filename: 'Matara_DS_Staff_Bulk_Import_Template.xlsx',
+      sheetName: 'Officers',
+      headers: ['NIC', 'Email', 'TempPassword', 'DisplayName', 'Designation', 'Division', 'Role', 'Sections'],
+      rows: [
+        [
+          '199012345678',
+          '',
+          'Matara@2026',
+          'කේ. ඒ. නිමල් පෙරේරා',
+          'සමාජ සේවා නිලධාරී',
+          'සමාජ සේවා අංශය (Social Services Division)',
+          'subject_officer',
+          '14,15',
+        ],
+        [
+          '198523456789',
+          'officer@example.gov.lk',
+          'Matara@2026',
+          'එස්. එම්. කුමාරි සිල්වා',
+          'පරිපාලන නිලධාරී (AO)',
+          'පාලන අංශය (Administration Division)',
+          'administrative_officer',
+          '',
+        ],
+      ],
+    });
+  };
+
+  const normalizeBulkRole = (raw: string): StaffRole => {
+    const low = raw.trim().toLowerCase();
+    if (low === 'system_admin' || low.includes('system admin')) return 'system_admin';
+    if (low === 'divisional_secretary' || low.includes('divisional secretary') || low.includes('ප්‍රාදේශීය ලේකම්')) {
+      return 'divisional_secretary';
+    }
+    if (low === 'assistant_ds' || low.includes('assistant ds') || low.includes('සහකාර ප්‍රාදේශීය')) {
+      return 'assistant_ds';
+    }
+    if (low === 'administrative_officer' || low.includes('administrative officer') || low === 'ao' || low.includes('පරිපාලන නිලධාරී')) {
+      return 'administrative_officer';
+    }
+    if (low === 'section_head' || low.includes('head') || low.includes('අංශ ප්‍රධානී')) return 'section_head';
+    if (low === 'records_officer' || low.includes('records') || low.includes('ලේඛන')) return 'records_officer';
+    return 'subject_officer';
+  };
+
+  const handleBulkExcelUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setBulkSummary(null);
+    setToast(null);
+    try {
+      const parsed = await parseUploadedExcelFile(file);
+      const getVal = (row: Record<string, string>, keys: string[]): string => {
+        for (const [k, v] of Object.entries(row)) {
+          const nk = k.toLowerCase().trim();
+          if (keys.some((pattern) => nk.includes(pattern))) {
+            return String(v || '').trim();
+          }
+        }
+        return '';
+      };
+
+      const mapped: ParsedBulkStaffRow[] = parsed.rows
+        .map((r) => {
+          const nic = getVal(r, ['nic', 'ජා.හැ', 'identity']);
+          const email = getVal(r, ['email', 'mail', 'ඊමේල්']);
+          const tempPassword = getVal(r, ['password', 'pass', 'මුරපද']) || 'Matara@2026';
+          const displayName = getVal(r, ['name', 'නම', 'officer']);
+          const designation = getVal(r, ['designation', 'තනතුර', 'post']) || 'විෂය නිලධාරී';
+          const divisionRaw = getVal(r, ['division', 'branch', 'අංශය']) || DS_DIVISIONS[0];
+          const mappedDiv = mapDivisionStringToBranchesAndSections(divisionRaw, designation);
+          const matchedDiv =
+            DS_DIVISIONS.find((d) => d.toLowerCase().includes(divisionRaw.toLowerCase())) ||
+            mappedDiv.staffDivision ||
+            divisionRaw;
+          const role = normalizeBulkRole(getVal(r, ['role', 'කාර්යභාර'])) || mappedDiv.role;
+          const secsRaw = getVal(r, ['section', 'විෂය', 'අංක']);
+          const secParts: SectionId[] = secsRaw
+            .split(/[,;\s]+/)
+            .map((s) => s.trim().padStart(2, '0'))
+            .filter((s): s is SectionId => (ALL_SECTION_IDS as readonly string[]).includes(s));
+
+          return {
+            nic,
+            email,
+            tempPassword,
+            displayName,
+            designation,
+            staffDivision: matchedDiv,
+            role,
+            assignedBranches: mappedDiv.branches,
+            assignedSections: secParts.length > 0 ? secParts : mappedDiv.sections,
+            customOfficerSubjects: mappedDiv.defaultSubjects,
+          };
+        })
+        .filter((row) => row.displayName && (row.nic || row.email));
+
+      setBulkParsedRows(mapped);
+      setBulkFileName(file.name);
+      if (mapped.length === 0) {
+        setToast({
+          type: 'err',
+          text: t(
+            lang,
+            'ගොනුවේ වලංගු නිලධාරී පේළි හමු නොවීය (NIC/Email සහ Name අත්‍යවශ්‍යයි).',
+            'No valid officer rows found (NIC or Email and DisplayName are required).',
+            'செல்லுபடியாகும் உத்தியோகத்தர் வரிசைகள் இல்லை.'
+          ),
+        });
+      }
+    } catch (err) {
+      setToast({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Failed to parse staff Excel file.',
+      });
+    }
+  };
+
+  const handleRunBulkProvisioning = async () => {
+    if (bulkParsedRows.length === 0) return;
+    setBulkImporting(true);
+    setBulkProgress({ done: 0, total: bulkParsedRows.length });
+    let created = 0;
+    const skipped: string[] = [];
+
+    for (let i = 0; i < bulkParsedRows.length; i++) {
+      const row = bulkParsedRows[i];
+      if (!row.tempPassword || row.tempPassword.length < 6) {
+        skipped.push(`${row.displayName}: Password < 6 chars`);
+        setBulkProgress({ done: i + 1, total: bulkParsedRows.length });
+        continue;
+      }
+      try {
+        const execFlag = isExecutiveRole(row.role);
+        await onProvisionOfficer({
+          nic: row.nic,
+          email: row.email,
+          tempPassword: row.tempPassword,
+          displayName: row.displayName,
+          designation: row.designation,
+          staffDivision: row.staffDivision,
+          role: row.role,
+          assignedBranches: execFlag ? ALL_BRANCH_IDS : row.assignedBranches,
+          assignedSections: execFlag ? ALL_SECTION_IDS : row.assignedSections,
+          assignedSubSections: execFlag ? ALL_SUBSECTION_IDS : [],
+          customOfficerSubjects: row.customOfficerSubjects,
+          canEditResourceProfile: execFlag,
+          canCompileAdminReport: execFlag,
+          canEditHrPlan: execFlag || row.role === 'section_head',
+          canManageOfficeOps: execFlag,
+        });
+        created++;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Provision failed';
+        skipped.push(`${row.displayName} (${row.nic || row.email}): ${msg}`);
+      }
+      setBulkProgress({ done: i + 1, total: bulkParsedRows.length });
+    }
+
+    setBulkImporting(false);
+    setBulkSummary({ created, skipped });
+    if (created > 0) {
+      setBulkParsedRows([]);
+      setBulkFileName('');
+      setToast({
+        type: 'ok',
+        text: t(
+          lang,
+          `නිලධාරී ගිණුම් ${created}ක් සාර්ථකව සාදන ලදී.${skipped.length > 0 ? ` (${skipped.length} මඟහරින ලදී)` : ''}`,
+          `Created ${created} staff accounts.${skipped.length > 0 ? ` (${skipped.length} skipped)` : ''}`,
+          `${created} கணக்குகள் உருவாக்கப்பட்டன.`
+        ),
+      });
+    }
+  };
+
+  const existingNicSet = new Set(
+    staffMembers.map((m) => normalizeNic(m.nic || '')).filter(Boolean)
+  );
+
+  const filteredPdfRoster = DS_PDF_STAFF_ROSTER.filter((entry) => {
+    if (pdfBranchFilter === 'social') {
+      if (entry.sections.length === 0) return false;
+    } else if (pdfBranchFilter !== 'all') {
+      if (!entry.branches.includes(pdfBranchFilter as BranchId)) return false;
+    }
+    const q = pdfSearchQuery.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      entry.fullName.toLowerCase().includes(q) ||
+      entry.designation.toLowerCase().includes(q) ||
+      entry.division.toLowerCase().includes(q) ||
+      entry.nic.toLowerCase().includes(q)
+    );
+  });
+
+  const handleTogglePdfNic = (entry: PdfStaffSeedEntry) => {
+    if (!entry.nic || entry.needsNic) return;
+    const norm = normalizeNic(entry.nic);
+    if (existingNicSet.has(norm)) return;
+    setPdfSelectedNics((prev) => {
+      const next = new Set(prev);
+      if (next.has(norm)) next.delete(norm);
+      else next.add(norm);
+      return next;
+    });
+  };
+
+  const handleSelectAllFilteredPdf = () => {
+    const selectable = filteredPdfRoster
+      .filter((e) => e.nic && !e.needsNic && !existingNicSet.has(normalizeNic(e.nic)))
+      .map((e) => normalizeNic(e.nic));
+    setPdfSelectedNics(new Set(selectable));
+  };
+
+  const handleProvisionSelectedPdfRoster = async () => {
+    if (!pdfTempPassword || pdfTempPassword.length < 6) {
+      setToast({
+        type: 'err',
+        text: t(
+          lang,
+          'තාවකාලික මුරපදය අවම වශයෙන් අක්ෂර 6ක් විය යුතුය.',
+          'Temporary password must be at least 6 characters.',
+          'கடவுச்சொல் குறைந்தது 6 எழுத்துகள் இருக்க வேண்டும்.'
+        ),
+      });
+      return;
+    }
+    const toCreate = DS_PDF_STAFF_ROSTER.filter(
+      (e) => e.nic && !e.needsNic && pdfSelectedNics.has(normalizeNic(e.nic)) && !existingNicSet.has(normalizeNic(e.nic))
+    );
+    if (toCreate.length === 0) return;
+
+    setBulkImporting(true);
+    setBulkSummary(null);
+    setBulkProgress({ done: 0, total: toCreate.length });
+    let created = 0;
+    const skipped: string[] = [];
+
+    for (let i = 0; i < toCreate.length; i++) {
+      const entry = toCreate[i];
+      try {
+        const execFlag = isExecutiveRole(entry.role);
+        await onProvisionOfficer({
+          nic: entry.nic,
+          email: '',
+          tempPassword: pdfTempPassword,
+          displayName: entry.fullName,
+          designation: entry.designation,
+          staffDivision: entry.staffDivision,
+          role: entry.role,
+          assignedBranches: execFlag ? ALL_BRANCH_IDS : entry.branches,
+          assignedSections: execFlag ? ALL_SECTION_IDS : entry.sections,
+          assignedSubSections: execFlag ? ALL_SUBSECTION_IDS : (entry.subSections || []),
+          customOfficerSubjects: entry.defaultSubjects || [],
+          canEditResourceProfile: execFlag,
+          canCompileAdminReport: execFlag,
+          canEditHrPlan: execFlag || entry.role === 'section_head',
+          canManageOfficeOps: execFlag,
+        });
+        created++;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Provision failed';
+        skipped.push(`${entry.fullName} (${entry.nic}): ${msg}`);
+      }
+      setBulkProgress({ done: i + 1, total: toCreate.length });
+    }
+
+    setBulkImporting(false);
+    setPdfSelectedNics(new Set());
+    setBulkSummary({ created, skipped });
+    setToast({
+      type: created > 0 ? 'ok' : 'err',
+      text: t(
+        lang,
+        `PDF නාම ලේඛනයෙන් ගිණුම් ${created}ක් සාදන ලදී.${skipped.length > 0 ? ` (${skipped.length} මඟහරින ලදී)` : ''}`,
+        `Provisioned ${created} officers from PDF roster.${skipped.length > 0 ? ` (${skipped.length} skipped)` : ''}`,
+        `PDF பட்டியலிலிருந்து ${created} கணக்குகள் உருவாக்கப்பட்டன.`
+      ),
+    });
   };
 
   const handleAddSuperAdminSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!saUid.trim() || !saEmail.trim() || !saName.trim()) {
-      setSaNotice('UID, Email, and Display Name are all required.');
-      return;
-    }
-    setSaNotice(null);
+    if (!saUid.trim() || !saEmail.trim()) return;
+    setAddingSa(true);
     try {
-      await onAddSuperAdmin(saUid.trim(), saEmail.trim(), saName.trim());
+      await onAddSuperAdmin(saUid.trim(), saEmail.trim(), saName.trim() || saEmail.trim());
       setSaUid('');
       setSaEmail('');
       setSaName('');
-    } catch (err) {
-      setSaNotice(err instanceof Error ? err.message : 'Failed to add Super Admin.');
+    } finally {
+      setAddingSa(false);
     }
   };
 
-  const visibleLogs = isSuperAdmin
-    ? auditLogs
-    : auditLogs.filter((l) => l.actorTier === 'staff');
+  const toggleNewFormSection = (secId: SectionId) => {
+    const secDef = SERVICE_SECTIONS_16.find((s) => s.id === secId);
+    const subIds = secDef ? secDef.subSections.map((s) => s.id) : [];
+    const hasSec = newSections.includes(secId);
+    if (hasSec) {
+      setNewSections((prev) => prev.filter((s) => s !== secId));
+      setNewSubSections((prev) => prev.filter((sub) => !subIds.includes(sub)));
+    } else {
+      setNewSections((prev) => [...prev, secId]);
+      setNewSubSections((prev) => Array.from(new Set([...prev, ...subIds])));
+    }
+  };
+
+  const toggleNewFormSubSection = (parentId: SectionId, subId: SubSectionId) => {
+    const exists = newSubSections.includes(subId);
+    const nextSubs = exists ? newSubSections.filter((s) => s !== subId) : [...newSubSections, subId];
+    setNewSubSections(nextSubs);
+
+    const secDef = SERVICE_SECTIONS_16.find((s) => s.id === parentId);
+    const siblings = secDef ? secDef.subSections.map((s) => s.id) : [];
+    const hasSibling = siblings.some((id) => nextSubs.includes(id));
+    if (hasSibling && !newSections.includes(parentId)) {
+      setNewSections((prev) => [...prev, parentId]);
+    } else if (!hasSibling) {
+      setNewSections((prev) => prev.filter((id) => id !== parentId));
+    }
+  };
 
   return (
     <div className="space-y-6">
-      {/* Sub-navigation */}
-      <div className="glass-surface rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex flex-wrap items-center gap-2 p-1 rounded-xl bg-emerald-950/6 dark:bg-emerald-900/40">
+      {/* Header & Sub-tabs */}
+      <div className="glass-surface rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-emerald-900 dark:bg-emerald-700 text-white flex items-center justify-center shrink-0">
+            <Shield className="w-5 h-5" />
+          </div>
+          <div>
+            <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+              {t(
+                lang,
+                'පරිපාලන සහ අංශ 08 / විෂය කොටස් 16 ප්‍රවේශ පාලනය (NIC / Role / Subjects)',
+                'System Admin Access Control — 8 Branches & 16 Social Services Sections',
+                'கணினி நிர்வாகி அணுகல் கட்டுப்பாடு (8 பிரிவுகள் & 16 சமூக சேவை)'
+              )}
+            </h2>
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              {t(
+                lang,
+                'PDF නාම ලේඛනයෙන් හෝ Excel මගින් නිලධාරීන් එක් කර, අංශ 08, විෂය කොටස් 16 සහ නිලධාරී විෂයයන් පවරන්න.',
+                'Provision officers via PDF Roster, Excel, or NIC & Password, and assign Core DS Branches, Social Services Sections, and custom subjects.',
+                'NIC கணக்குகள், 8 பிரதான பிரிவுகள் மற்றும் 16 சமூக சேவைப் பிரிவுகளை நிர்வகிக்கவும்.'
+              )}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => setSubView('officers')}
-            className={`px-4 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
-              subView === 'officers'
-                ? 'bg-emerald-900 text-white dark:bg-emerald-600'
-                : 'text-emerald-900/75 dark:text-emerald-200/80 hover:text-emerald-950 dark:hover:text-white'
+            onClick={() => setSubTab('officers')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors ${
+              subTab === 'officers'
+                ? 'bg-emerald-900 dark:bg-emerald-600 text-white'
+                : 'bg-white/75 dark:bg-emerald-950/75 text-emerald-900 dark:text-emerald-100 border border-emerald-900/10'
             }`}
           >
-            {t(lang, 'නිලධාරීන් සහ අංශ 12 අවසර', 'Officers & 12-Section Access', 'உத்தியோகத்தர்கள் & 12 பிரிவுகள்')}
+            {t(lang, 'නිලධාරීන්', 'Staff Roster', 'உத்தியோகத்தர்கள்')} ({staffMembers.length})
           </button>
           <button
             type="button"
-            onClick={() => setSubView('provision')}
-            className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
-              subView === 'provision'
-                ? 'bg-emerald-900 text-white dark:bg-emerald-600'
-                : 'text-emerald-900/75 dark:text-emerald-200/80 hover:text-emerald-950 dark:hover:text-white'
+            onClick={() => setSubTab('logs')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors ${
+              subTab === 'logs'
+                ? 'bg-emerald-900 dark:bg-emerald-600 text-white'
+                : 'bg-white/75 dark:bg-emerald-950/75 text-emerald-900 dark:text-emerald-100 border border-emerald-900/10'
             }`}
           >
-            <UserPlus className="w-3.5 h-3.5" />
-            <span>{t(lang, 'නව නිලධාරියෙකු එක් කරන්න', 'Add Officer / Password', 'புதிய உத்தியோகத்தர்')}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubView('audit')}
-            className={`px-4 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
-              subView === 'audit'
-                ? 'bg-emerald-900 text-white dark:bg-emerald-600'
-                : 'text-emerald-900/75 dark:text-emerald-200/80 hover:text-emerald-950 dark:hover:text-white'
-            }`}
-          >
-            {t(lang, 'ක්‍රියාකාරකම් ලොගය', 'Audit Log', 'தணிக்கை பதிவு')}
+            {t(lang, 'විගණන සටහන්', 'Audit Trail', 'தணிக்கை பதிவுகள்')} ({auditLogs.length})
           </button>
           {isSuperAdmin && (
             <button
               type="button"
-              onClick={() => setSubView('vault')}
-              className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
-                subView === 'vault'
-                  ? 'bg-emerald-950 text-amber-300'
-                  : 'text-emerald-950/80 dark:text-amber-300/80 hover:text-emerald-950'
+              onClick={() => setSubTab('super')}
+              className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors inline-flex items-center gap-1.5 ${
+                subTab === 'super'
+                  ? 'bg-amber-700 text-white'
+                  : 'bg-amber-50 dark:bg-amber-950/70 text-amber-900 dark:text-amber-200 border border-amber-200 dark:border-amber-700'
               }`}
             >
               <EyeOff className="w-3.5 h-3.5" />
-              <span>{t(lang, 'රහස්‍ය Super Admin', 'Hidden Super Admin', 'மறைமுக நிர்வாகி')}</span>
+              <span>Super Admin Vault</span>
             </button>
           )}
         </div>
-
-        <p className="text-xs text-emerald-900/70 dark:text-emerald-200/75 font-mono-tabular">
-          {t(lang, 'ලියාපදිංචි නිලධාරීන්:', 'Registered Staff:', 'பதிவு செய்யப்பட்டோர்:')}{' '}
-          <strong>{staffMembers.length}</strong>
-        </p>
       </div>
 
-      {notice && (
+      {toast && (
         <div
-          className={`rounded-2xl px-5 py-3 text-xs font-medium border ${
-            notice.type === 'ok'
-              ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-700 text-emerald-900 dark:text-emerald-100'
-              : 'bg-rose-50 dark:bg-rose-950/60 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
+          className={`rounded-2xl px-4 py-3 text-xs font-medium flex items-center justify-between gap-2 ${
+            toast.type === 'ok'
+              ? 'bg-emerald-50 dark:bg-emerald-950/70 border border-emerald-200 dark:border-emerald-700 text-emerald-900 dark:text-emerald-100'
+              : 'bg-rose-50 dark:bg-rose-950/70 border border-rose-200 dark:border-rose-700 text-rose-900 dark:text-rose-200'
           }`}
         >
-          {notice.text}
+          <span>{toast.text}</span>
+          <button type="button" onClick={() => setToast(null)}>
+            <X className="w-4 h-4" />
+          </button>
         </div>
       )}
 
-      {subView === 'officers' && (
+      {subTab === 'officers' && (
         <div className="space-y-4">
-          <div className="glass-surface rounded-2xl px-6 py-4">
-            <h3 className="text-base font-bold text-emerald-950 dark:text-emerald-50">
+          {/* Provision Officer & Bulk Excel Toggle */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-xs text-emerald-900/75 dark:text-emerald-200/75">
               {t(
                 lang,
-                'අංශ 12 අනුව නිලධාරී ප්‍රවේශය, තනතුරු හා මුරපද පාලනය',
-                '12-Section Officer Assignment, Role & Password Management',
-                '12 பிரிவுகள் உத்தியோகத்தர் ஒதுக்கீடு & கடவுச்சொல் மேலாண்மை'
-              )}
-            </h3>
-            <p className="text-xs text-emerald-900/65 dark:text-emerald-200/75 mt-0.5">
-              {t(
-                lang,
-                'Subject Officers සහ Section Heads සඳහා අදාළ අංශ (01–12) තෝරන්න. Divisional Secretary / Assistant DS ස්වයංක්‍රීයව අංශ 12ම බැලීමට අවසර ලබයි.',
-                'Assign Subject Officers & Section Heads to specific sections (01–12). Divisional Secretary & Asst. DS automatically access all 12 sections.',
-                'விடய உத்தியோகத்தர்கள் மற்றும் பிரிவுத் தலைவர்களுக்கு பிரிவுகளை (01–12) ஒதுக்கவும்.'
+                'එක් අංශයකට හෝ පාලන වාර්තා පරිච්ඡේදයකට නිලධාරීන් කිහිපදෙනෙකු වුවද පත් කළ හැක.',
+                'Assign Subject Officers, AOs, and multiple compilers across 16 sections & 16 admin report chapters.',
+                'ஒவ்வொரு பிரிவுக்கும் பல உத்தியோகத்தர்களை நியமிக்கலாம்.'
               )}
             </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowBulkImport((v) => !v)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white dark:bg-emerald-950/75 border border-emerald-900/20 dark:border-emerald-400/25 text-emerald-950 dark:text-emerald-100 text-xs font-semibold hover:bg-emerald-50 transition-colors"
+              >
+                <FileSpreadsheet className="w-4 h-4 text-emerald-700 dark:text-emerald-300" />
+                <span>
+                  {t(
+                    lang,
+                    'Excel මගින් නිලධාරීන් එක් කරන්න (Bulk)',
+                    'Bulk Staff Import (Excel/CSV)',
+                    'Excel மூலம் உத்தியோகத்தர்களைச் சேர்'
+                  )}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowCreateForm((v) => !v)}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-900 dark:bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-800 transition-colors"
+              >
+                <UserPlus className="w-4 h-4" />
+                <span>
+                  {t(
+                    lang,
+                    'නව නිලධාරී ගිණුමක් සාදන්න (NIC / Password)',
+                    'Create Officer Login (NIC & Password)',
+                    'புதிய உத்தியோகத்தர் கணக்கு (NIC)'
+                  )}
+                </span>
+              </button>
+            </div>
           </div>
 
-          {staffMembers.length === 0 ? (
-            <div className="glass-surface rounded-2xl p-10 text-center text-xs text-emerald-900/65 dark:text-emerald-200/75">
-              {t(
-                lang,
-                'තවමත් නිලධාරීන් ලියාපදිංචි වී නොමැත.',
-                'No officers registered yet.',
-                'உத்தியோகத்தர்கள் இன்னும் பதிவு செய்யப்படவில்லை.'
-              )}
-            </div>
-          ) : (
-            <div className="space-y-4">
-              {staffMembers.map((staff) => {
-                const isExecRole =
-                  staff.role === 'system_admin' ||
-                  staff.role === 'divisional_secretary' ||
-                  staff.role === 'assistant_ds';
-                const sections = Array.isArray(staff.assignedSections)
-                  ? staff.assignedSections
-                  : [];
-
-                return (
-                  <div
-                    key={staff.uid}
-                    className="glass-surface rounded-2xl p-5 space-y-4 border border-emerald-900/12 dark:border-emerald-700/35"
-                  >
-                    {/* Header Row: Avatar + Name + Role + Status + Actions */}
-                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                      <div className="flex items-center gap-3.5 min-w-0">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPhotoModalStaff(staff);
-                            setPhotoInput(staff.photoURL || '');
-                          }}
-                          className="relative group shrink-0"
-                          title={t(lang, 'ඡායාරූපය වෙනස් කරන්න', 'Edit Photo URL', 'புகைப்படம் மாற்று')}
-                        >
-                          {staff.photoURL ? (
-                            <img
-                              src={staff.photoURL}
-                              alt={staff.displayName}
-                              referrerPolicy="no-referrer"
-                              className="w-12 h-12 rounded-2xl object-cover border border-emerald-900/20 dark:border-emerald-600/50"
-                            />
-                          ) : (
-                            <div className="w-12 h-12 rounded-2xl bg-emerald-900/10 dark:bg-emerald-800/60 text-emerald-900 dark:text-emerald-100 font-bold flex items-center justify-center text-sm border border-emerald-900/15 dark:border-emerald-600/40">
-                              {(staff.displayName || 'O').slice(0, 2).toUpperCase()}
-                            </div>
-                          )}
-                          <span className="absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-emerald-900 text-white flex items-center justify-center shadow opacity-90 group-hover:opacity-100">
-                            <Camera className="w-3 h-3" />
-                          </span>
-                        </button>
-
-                        <div className="min-w-0 flex-1 space-y-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <input
-                              type="text"
-                              defaultValue={staff.displayName}
-                              onBlur={(e) => {
-                                if (e.target.value.trim() && e.target.value !== staff.displayName) {
-                                  onUpdateStaff(staff.uid, { displayName: e.target.value });
-                                }
-                              }}
-                              className="font-bold text-sm text-emerald-950 dark:text-emerald-50 bg-transparent border-b border-transparent hover:border-emerald-900/25 focus:border-emerald-700 focus:outline-none px-0.5"
-                            />
-                            <span className="text-[11px] font-mono-tabular text-emerald-900/65 dark:text-emerald-200/70">
-                              {staff.email}
-                            </span>
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-2">
-                            <input
-                              type="text"
-                              defaultValue={staff.designation}
-                              placeholder="Designation"
-                              onBlur={(e) => {
-                                if (e.target.value !== staff.designation) {
-                                  onUpdateStaff(staff.uid, { designation: e.target.value });
-                                }
-                              }}
-                              className="w-60 max-w-full px-2.5 py-1 rounded-lg bg-white/80 dark:bg-emerald-950/70 border border-emerald-900/15 dark:border-emerald-700/50 text-xs text-emerald-950 dark:text-emerald-100"
-                            />
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-2.5">
-                        <select
-                          value={staff.role}
-                          onChange={(e) => handleRoleChange(staff, e.target.value as StaffRole)}
-                          className="px-2.5 py-1.5 rounded-xl bg-white dark:bg-emerald-950 border border-emerald-900/15 dark:border-emerald-700/50 text-xs font-semibold text-emerald-950 dark:text-emerald-50"
-                        >
-                          {staff.role === 'officer' && <option value="officer">Officer (Legacy)</option>}
-                          {ASSIGNABLE_ROLES.map((r) => (
-                            <option key={r} value={r}>
-                              {STAFF_ROLE_LABELS[r][lang]}
-                            </option>
-                          ))}
-                        </select>
-
-                        <select
-                          value={staff.status}
-                          onChange={(e) =>
-                            onUpdateStaff(staff.uid, { status: e.target.value as StaffStatus })
-                          }
-                          className={`px-2.5 py-1.5 rounded-xl border text-xs font-semibold ${
-                            staff.status === 'active'
-                              ? 'bg-emerald-50 dark:bg-emerald-950/70 border-emerald-300 dark:border-emerald-700 text-emerald-900 dark:text-emerald-200'
-                              : staff.status === 'pending'
-                              ? 'bg-amber-50 dark:bg-amber-950/60 border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200'
-                              : 'bg-rose-50 dark:bg-rose-950/60 border-rose-300 dark:border-rose-700 text-rose-900 dark:text-rose-200'
-                          }`}
-                        >
-                          <option value="pending">Pending</option>
-                          <option value="active">Active</option>
-                          <option value="suspended">Suspended</option>
-                        </select>
-
-                        <button
-                          type="button"
-                          disabled={busyUid === staff.uid}
-                          onClick={() => handleResetPassword(staff)}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 text-amber-950 dark:text-amber-200 text-xs font-semibold hover:bg-amber-100 dark:hover:bg-amber-900/60 disabled:opacity-50"
-                          title="Send password reset link to officer email"
-                        >
-                          <Mail className="w-3.5 h-3.5" />
-                          <span>{t(lang, 'මුරපද යළි සැකසුම', 'Reset Password', 'கடவுச்சொல் மீட்டமை')}</span>
-                        </button>
-
-                        {staff.uid !== currentUserUid && (
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteStaff(staff)}
-                            className="p-1.5 rounded-xl text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-950/60"
-                            title="Remove staff record"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Section 01-12 Assignments */}
-                    <div className="pt-3 border-t border-emerald-900/10 dark:border-emerald-700/35 space-y-2">
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <span className="font-semibold text-emerald-950 dark:text-emerald-100">
-                          {t(lang, 'පවරා ඇති අංශ (01–12):', 'Assigned Sections (01–12):', 'ஒதுக்கப்பட்ட பிரிவுகள் (01–12):')}
-                        </span>
-                        {!isExecRole && (
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onUpdateStaff(staff.uid, { assignedSections: ALL_SECTION_IDS })
-                              }
-                              className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-300 hover:underline"
-                            >
-                              {t(lang, 'අංශ 12ම ලබාදෙන්න', 'Select All 12', 'அனைத்து 12')}
-                            </button>
-                            <span aria-hidden="true">·</span>
-                            <button
-                              type="button"
-                              onClick={() => onUpdateStaff(staff.uid, { assignedSections: [] })}
-                              className="text-[11px] font-semibold text-rose-700 dark:text-rose-300 hover:underline"
-                            >
-                              {t(lang, 'හිස් කරන්න', 'Clear', 'அழி')}
-                            </button>
-                          </div>
-                        )}
-                      </div>
-
-                      {isExecRole ? (
-                        <p className="text-xs font-medium text-emerald-800 dark:text-emerald-300">
-                          {t(
-                            lang,
-                            '✓ අංශ 12ම නැරඹීමේ සහ අධීක්ෂණ අවසරය හිමිය (Executive / System Admin)',
-                            '✓ Full oversight across all 12 Social Services sections',
-                            '✓ அனைத்து 12 பிரிவுகளையும் பார்க்கும் அனுமதி'
-                          )}
-                        </p>
-                      ) : (
-                        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2 text-[11px]">
-                          {SERVICE_SECTIONS_12.map((sec) => {
-                            const active = sections.includes(sec.id);
-                            return (
-                              <button
-                                key={sec.id}
-                                type="button"
-                                onClick={() => handleToggleSectionForStaff(staff, sec.id)}
-                                className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-left transition-colors ${
-                                  active
-                                    ? 'bg-emerald-900 dark:bg-emerald-700 text-white border-emerald-900 dark:border-emerald-600 font-semibold'
-                                    : 'bg-white/75 dark:bg-emerald-950/60 text-emerald-950/80 dark:text-emerald-200/80 border-emerald-900/15 dark:border-emerald-700/40 hover:border-emerald-600'
-                                }`}
-                              >
-                                <span className="font-mono-tabular shrink-0">{sec.id}</span>
-                                <span className="truncate">
-                                  {lang === 'si' ? sec.shortSi : lang === 'ta' ? sec.shortTa : sec.shortEn}
-                                </span>
-                                {active && <Check className="w-3 h-3 ml-auto shrink-0" />}
-                              </button>
-                            );
-                          })}
-                        </div>
+          {showBulkImport && (
+            <div className="glass-surface rounded-2xl p-5 space-y-4 border border-sky-300/60 dark:border-sky-700/60">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-bold text-emerald-950 dark:text-emerald-50 flex items-center gap-2">
+                    <FileSpreadsheet className="w-4 h-4 text-sky-700 dark:text-sky-300" />
+                    <span>
+                      {t(
+                        lang,
+                        'සමූහ නිලධාරී ගිණුම් නිර්මාණය (Excel / CSV Bulk Staff Importer)',
+                        'Bulk Staff Account Provisioning (.xlsx / .csv)',
+                        'மொத்த உத்தியோகத்தர் கணக்கு பதிவேற்றம்'
                       )}
+                    </span>
+                  </h3>
+                  <p className="text-[11px] text-emerald-900/75 dark:text-emerald-200/80 mt-0.5">
+                    {t(
+                      lang,
+                      'NIC හෝ Email, TempPassword (අවම අක්ෂර 6), DisplayName, Designation, Division සහ Role තීරු සහිත Excel/CSV ගොනුවක් Upload කරන්න.',
+                      'Upload an Excel/CSV with NIC or Email, TempPassword (min 6 chars), DisplayName, Designation, Division, Role & Sections columns.',
+                      'NIC/Email, கடவுச்சொல், பெயர், பதவி மற்றும் பிரிவுகளுடன் Excel/CSV பதிவேற்றவும்.'
+                    )}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowBulkImport(false)}
+                  className="text-emerald-900/60 dark:text-emerald-200/70 hover:text-emerald-950"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={handleDownloadBulkSample}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white dark:bg-emerald-950/80 border border-emerald-900/15 dark:border-emerald-400/25 text-xs font-semibold text-emerald-900 dark:text-emerald-100 hover:bg-emerald-50"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{t(lang, 'නියැදි Excel ආකෘතිය බාගන්න (.xlsx)', 'Download Sample .xlsx', 'மாதிரி .xlsx பதிவிறக்கு')}</span>
+                </button>
+
+                <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-700 hover:bg-sky-800 text-white text-xs font-semibold cursor-pointer">
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{t(lang, 'Excel / CSV ගොනුව තෝරන්න', 'Select Staff Excel / CSV', 'Excel / CSV தேர்ந்தெடு')}</span>
+                  <input
+                    type="file"
+                    accept=".xlsx,.xls,.csv"
+                    onChange={handleBulkExcelUpload}
+                    className="hidden"
+                  />
+                </label>
+
+                <button
+                  type="button"
+                  onClick={() => setShowPdfRoster((v) => !v)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-violet-700 hover:bg-violet-800 text-white text-xs font-semibold cursor-pointer"
+                >
+                  <Building2 className="w-3.5 h-3.5" />
+                  <span>
+                    {t(
+                      lang,
+                      `PDF නිලධාරී ලේඛනය (${DS_PDF_STAFF_ROSTER.length})`,
+                      `Load Official DS PDF Roster (${DS_PDF_STAFF_ROSTER.length})`,
+                      `PDF பட்டியல் (${DS_PDF_STAFF_ROSTER.length})`
+                    )}
+                  </span>
+                </button>
+
+                {bulkParsedRows.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={bulkImporting}
+                    onClick={handleRunBulkProvisioning}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-900 dark:bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-800 disabled:opacity-60"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    <span>
+                      {bulkImporting
+                        ? `${bulkProgress.done} / ${bulkProgress.total}...`
+                        : t(
+                            lang,
+                            `නිලධාරීන් ${bulkParsedRows.length} ක් ගිණුම්ගත කරන්න`,
+                            `Provision ${bulkParsedRows.length} Officers`,
+                            `${bulkParsedRows.length} கணக்குகளை உருவாக்கு`
+                          )}
+                    </span>
+                  </button>
+                )}
+              </div>
+
+              {showPdfRoster && (
+                <div className="rounded-xl bg-white/80 dark:bg-slate-900/65 border border-violet-300/60 dark:border-violet-400/30 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={pdfBranchFilter}
+                        onChange={(e) => setPdfBranchFilter(e.target.value)}
+                        className="glass-input px-2.5 py-1.5 rounded-lg text-xs font-semibold"
+                      >
+                        <option value="all">{t(lang, 'සියලුම අංශ', 'All Branches & Divisions', 'அனைத்து பிரிவுகளும்')}</option>
+                        {DS_BRANCHES_8.map((b) => (
+                          <option key={b.id} value={b.id}>
+                            {lang === 'si' ? b.labelSi : b.labelEn}
+                          </option>
+                        ))}
+                        <option value="social">{t(lang, 'සමාජ සේවා අංශය (16)', 'Social Services (16)', 'சமூக சேவை (16)')}</option>
+                      </select>
+
+                      <input
+                        type="text"
+                        value={pdfSearchQuery}
+                        onChange={(e) => setPdfSearchQuery(e.target.value)}
+                        placeholder={t(lang, 'නම / NIC / තනතුර සොයන්න...', 'Search name / NIC / role...', 'தேடுக...')}
+                        className="glass-input px-3 py-1.5 rounded-lg text-xs min-w-[190px]"
+                      />
                     </div>
 
-                    {/* Granular Permissions Row */}
-                    <div className="pt-2.5 border-t border-emerald-900/10 dark:border-emerald-700/35 flex flex-wrap items-center gap-4 text-xs">
-                      {(
-                        [
-                          ['canCreateBeneficiary', t(lang, 'එක් කිරීම (Add)', 'Add', 'சேர்')],
-                          ['canEditBeneficiary', t(lang, 'සංස්කරණය (Edit)', 'Edit', 'திருத்து')],
-                          ['canDeleteBeneficiary', t(lang, 'මැකීම (Delete)', 'Delete', 'நீக்கு')],
-                          ['canManageWelfare', t(lang, 'වැඩසටහන් / ආධාර', 'Welfare & Programs', 'திட்டங்கள்')],
-                          ['canSyncSheets', t(lang, 'Google Sheets', 'Google Sheets', 'Sheets')],
-                          ['canExportData', t(lang, 'CSV බාගැනීම', 'Export CSV', 'CSV ஏற்றுமதி')],
-                        ] as const
-                      ).map(([permKey, label]) => (
-                        <label
-                          key={permKey}
-                          className="inline-flex items-center gap-1.5 cursor-pointer text-emerald-950 dark:text-emerald-100"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={Boolean(staff[permKey])}
-                            onChange={() => togglePerm(staff, permKey)}
-                            className="w-4 h-4 accent-emerald-800 cursor-pointer"
-                          />
-                          <span>{label}</span>
-                        </label>
-                      ))}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="text"
+                        value={pdfTempPassword}
+                        onChange={(e) => setPdfTempPassword(e.target.value)}
+                        placeholder="Default Password (min 6)"
+                        className="glass-input px-2.5 py-1.5 rounded-lg text-xs font-mono-tabular w-36"
+                        title={t(lang, 'තාවකාලික මුරපදය', 'Temporary Password', 'தற்காலிக கடவுச்சொல்')}
+                      />
+                      <button
+                        type="button"
+                        onClick={handleSelectAllFilteredPdf}
+                        className="px-2.5 py-1.5 rounded-lg bg-slate-200/80 dark:bg-slate-800 text-xs font-semibold cursor-pointer"
+                      >
+                        {t(lang, 'පෙරහන් කළ සියල්ල තෝරන්න', 'Select Filtered', 'வடிகட்டியவற்றைத் தேர்')}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={bulkImporting || pdfSelectedNics.size === 0}
+                        onClick={handleProvisionSelectedPdfRoster}
+                        className="glass-cta px-3.5 py-1.5 rounded-lg text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                      >
+                        {bulkImporting
+                          ? `${bulkProgress.done} / ${bulkProgress.total}...`
+                          : t(
+                              lang,
+                              `තෝරාගත් ${pdfSelectedNics.size} ගිණුම්ගත කරන්න`,
+                              `Provision Selected (${pdfSelectedNics.size})`,
+                              `தேர்ந்தெடுத்த ${pdfSelectedNics.size} உருவாக்கு`
+                            )}
+                      </button>
                     </div>
                   </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      )}
 
-      {subView === 'provision' && (
-        <section className="glass-surface rounded-2xl p-6 md:p-7 space-y-5">
-          <div>
-            <h3 className="text-base font-bold text-emerald-950 dark:text-emerald-50 flex items-center gap-2">
-              <UserPlus className="w-5 h-5 text-emerald-700 dark:text-emerald-300" />
-              <span>
-                {t(
-                  lang,
-                  'නව නිලධාරියෙකු සඳහා ගිණුමක් හා මුරපදයක් සාදන්න',
-                  'Provision New Officer Account (Email + Password)',
-                  'புதிய உத்தியோகத்தர் கணக்கு & கடவுச்சொல் உருவாக்கவும்'
-                )}
-              </span>
-            </h3>
-            <p className="text-xs text-emerald-900/70 dark:text-emerald-200/75 mt-1">
-              {t(
-                lang,
-                'System Admin හට නිලධාරීන්ගේ Email, තාවකාලික මුරපදය, තනතුර, ඡායාරූපය සහ අංශ 12න් අදාළ අංශ පත් කර ගිණුම් සෑදිය හැක. (Firebase Console හි Email/Password පිවිසුම සක්‍රිය කර තිබිය යුතුය.)',
-                'Create an active staff account with Email, initial Password, Designation, Photo URL, Role, and assigned sections without leaving your admin session.',
-                'மின்னஞ்சல், தற்காலிக கடவுச்சொல், பதவி மற்றும் பிரிவுகளுடன் உத்தியோகத்தர் கணக்கை உருவாக்கவும்.'
-              )}
-            </p>
-          </div>
-
-          <form onSubmit={handleProvisionSubmit} className="space-y-4 text-xs">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block font-semibold text-emerald-950 dark:text-emerald-100 mb-1">
-                  {t(lang, 'සම්පූර්ණ නම *', 'Full Name *', 'முழுப் பெயர் *')}
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={provName}
-                  onChange={(e) => setProvName(e.target.value)}
-                  placeholder="කේ. ඒ. නයනා කුමාරි"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-white/90 dark:bg-emerald-950/70 border border-emerald-900/15 dark:border-emerald-700/50 text-sm text-emerald-950 dark:text-emerald-50"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-emerald-950 dark:text-emerald-100 mb-1">
-                  {t(lang, 'තනතුර (Designation) *', 'Designation *', 'பதவி *')}
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={provDesignation}
-                  onChange={(e) => setProvDesignation(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-white/90 dark:bg-emerald-950/70 border border-emerald-900/15 dark:border-emerald-700/50 text-sm text-emerald-950 dark:text-emerald-50"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              <div>
-                <label className="block font-semibold text-emerald-950 dark:text-emerald-100 mb-1">
-                  {t(lang, 'Email ලිපිනය *', 'Email Address *', 'மின்னஞ்சல் *')}
-                </label>
-                <input
-                  type="email"
-                  required
-                  value={provEmail}
-                  onChange={(e) => setProvEmail(e.target.value)}
-                  placeholder="officer@gmail.com"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-white/90 dark:bg-emerald-950/70 border border-emerald-900/15 dark:border-emerald-700/50 text-sm text-emerald-950 dark:text-emerald-50"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-emerald-950 dark:text-emerald-100 mb-1">
-                  {t(lang, 'තාවකාලික මුරපදය (අවම 6) *', 'Initial Password (min 6) *', 'தற்காலிக கடவுச்சொல் *')}
-                </label>
-                <input
-                  type="password"
-                  required
-                  minLength={6}
-                  value={provPassword}
-                  onChange={(e) => setProvPassword(e.target.value)}
-                  placeholder="••••••••"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-white/90 dark:bg-emerald-950/70 border border-emerald-900/15 dark:border-emerald-700/50 text-sm text-emerald-950 dark:text-emerald-50"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-emerald-950 dark:text-emerald-100 mb-1">
-                  {t(lang, 'භූමිකාව (Role) *', 'Role *', 'பங்கு *')}
-                </label>
-                <select
-                  value={provRole}
-                  onChange={(e) => setProvRole(e.target.value as StaffRole)}
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-white/90 dark:bg-emerald-950 border border-emerald-900/15 dark:border-emerald-700/50 text-sm font-semibold text-emerald-950 dark:text-emerald-50"
-                >
-                  {ASSIGNABLE_ROLES.map((r) => (
-                    <option key={r} value={r}>
-                      {STAFF_ROLE_LABELS[r][lang]}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <div>
-              <label className="block font-semibold text-emerald-950 dark:text-emerald-100 mb-1">
-                {t(lang, 'පැතිකඩ ඡායාරූප සබැඳිය (Profile Photo URL - විකල්ප)', 'Profile Photo URL (Optional)', 'சுயவிவரப் புகைப்பட இணைப்பு')}
-              </label>
-              <input
-                type="url"
-                value={provPhoto}
-                onChange={(e) => setProvPhoto(e.target.value)}
-                placeholder="https://..."
-                className="w-full px-3.5 py-2.5 rounded-xl bg-white/90 dark:bg-emerald-950/70 border border-emerald-900/15 dark:border-emerald-700/50 text-sm text-emerald-950 dark:text-emerald-50"
-              />
-            </div>
-
-            {provRole !== 'system_admin' &&
-              provRole !== 'divisional_secretary' &&
-              provRole !== 'assistant_ds' && (
-                <div className="space-y-2">
-                  <label className="block font-semibold text-emerald-950 dark:text-emerald-100">
-                    {t(lang, 'පවරන අංශ (01–12):', 'Assign Sections (01–12):', 'பிரிவுகளை ஒதுக்குக (01–12):')}
-                  </label>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
-                    {SERVICE_SECTIONS_12.map((sec) => {
-                      const active = provSections.includes(sec.id);
+                  <div className="max-h-72 overflow-y-auto divide-y divide-slate-200/80 dark:divide-slate-700/60 text-xs">
+                    {filteredPdfRoster.map((entry, idx) => {
+                      const normNic = entry.nic ? normalizeNic(entry.nic) : '';
+                      const alreadyExists = normNic ? existingNicSet.has(normNic) : false;
+                      const missingNic = !entry.nic || Boolean(entry.needsNic);
+                      const checked = normNic ? pdfSelectedNics.has(normNic) : false;
                       return (
-                        <button
-                          key={sec.id}
-                          type="button"
-                          onClick={() =>
-                            setProvSections((prev) =>
-                              prev.includes(sec.id)
-                                ? prev.filter((s) => s !== sec.id)
-                                : [...prev, sec.id]
-                            )
-                          }
-                          className={`flex items-center gap-2 px-3 py-2 rounded-xl border text-left text-[11px] ${
-                            active
-                              ? 'bg-emerald-900 dark:bg-emerald-700 text-white border-emerald-900 font-semibold'
-                              : 'bg-white/80 dark:bg-emerald-950/60 text-emerald-950 dark:text-emerald-100 border-emerald-900/15 dark:border-emerald-700/40'
+                        <label
+                          key={`${entry.nic || entry.fullName}-${idx}`}
+                          className={`py-2 px-2 flex flex-wrap items-center justify-between gap-2 ${
+                            missingNic || alreadyExists ? 'opacity-60' : 'cursor-pointer hover:bg-cyan-500/5'
                           }`}
                         >
-                          <span className="font-mono-tabular">{sec.id}</span>
-                          <span className="truncate">
-                            {lang === 'si' ? sec.shortSi : lang === 'ta' ? sec.shortTa : sec.shortEn}
-                          </span>
-                        </button>
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <input
+                              type="checkbox"
+                              disabled={missingNic || alreadyExists}
+                              checked={checked}
+                              onChange={() => handleTogglePdfNic(entry)}
+                            />
+                            <div className="min-w-0">
+                              <p className="font-semibold text-slate-900 dark:text-white truncate">
+                                {entry.fullName}
+                              </p>
+                              <p className="text-[11px] text-slate-600 dark:text-slate-300 truncate">
+                                {entry.designation} · {entry.staffDivision}
+                              </p>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0 text-[11px] font-mono-tabular">
+                            {missingNic ? (
+                              <span className="text-rose-600 dark:text-rose-400 font-semibold">
+                                {t(lang, 'NIC අවශ්‍යයි', 'Missing NIC', 'NIC இல்லை')}
+                              </span>
+                            ) : alreadyExists ? (
+                              <span className="text-emerald-700 dark:text-emerald-300 font-semibold">
+                                {t(lang, 'දැනටමත් ඇත', 'Exists', 'உள்ளது')}
+                              </span>
+                            ) : (
+                              <span className="text-slate-700 dark:text-slate-200">{entry.nic}</span>
+                            )}
+                          </div>
+                        </label>
                       );
                     })}
                   </div>
                 </div>
               )}
 
-            <div className="pt-2">
-              <button
-                type="submit"
-                disabled={provBusy}
-                className="px-6 py-2.5 rounded-xl bg-emerald-900 dark:bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-800 disabled:opacity-60"
-              >
-                {provBusy
-                  ? t(lang, 'සාදමින් පවතී...', 'Creating Account...', 'உருவாக்குகிறது...')
-                  : t(lang, 'නිලධාරී ගිණුම සාදා සක්‍රිය කරන්න', 'Create & Activate Officer Account', 'கணக்கை உருவாக்கி செயல்படுத்து')}
-              </button>
-            </div>
-          </form>
-        </section>
-      )}
-
-      {subView === 'audit' && (
-        <div className="glass-surface rounded-2xl overflow-hidden">
-          <div className="px-6 py-4 border-b border-emerald-900/10 dark:border-emerald-700/35 flex items-center justify-between">
-            <div>
-              <h3 className="text-base font-bold text-emerald-950 dark:text-emerald-50">
-                {t(lang, 'පද්ධති ක්‍රියාකාරකම් ලොගය', 'Tamper-Evident Audit Trail', 'தணிக்கை பதிவு')}
-              </h3>
-              <p className="text-xs text-emerald-900/65 dark:text-emerald-200/75">
-                {isSuperAdmin
-                  ? 'Full visibility (Staff + Super Admin actions).'
-                  : 'Shows all Officer, Section Head, Executive, and System Admin activity.'}
-              </p>
-            </div>
-            <Shield className="w-5 h-5 text-emerald-800 dark:text-emerald-300" />
-          </div>
-          {visibleLogs.length === 0 ? (
-            <div className="p-10 text-center text-xs text-emerald-900/65 dark:text-emerald-200/75">
-              No audit log entries recorded yet.
-            </div>
-          ) : (
-            <div className="divide-y divide-emerald-900/8 dark:divide-emerald-800/40">
-              {visibleLogs.map((log) => (
-                <div
-                  key={log.id}
-                  className="px-6 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
-                >
-                  <div className="space-y-0.5">
-                    <p className="font-semibold text-emerald-950 dark:text-emerald-50">
-                      {log.action} ·{' '}
-                      <span className="text-emerald-800 dark:text-emerald-300">{log.targetType}</span>
-                    </p>
-                    <p className="text-emerald-900/75 dark:text-emerald-200/80">{log.details}</p>
+              {bulkFileName && bulkParsedRows.length > 0 && (
+                <div className="rounded-xl bg-white/80 dark:bg-emerald-950/60 border border-emerald-900/10 p-3 text-xs space-y-1.5">
+                  <p className="font-bold text-emerald-950 dark:text-emerald-50">
+                    {bulkFileName} — {bulkParsedRows.length} {t(lang, 'නිලධාරීන් හඳුනාගන්නා ලදී', 'officers parsed', 'பெயர்கள் கண்டறியப்பட்டன')}
+                  </p>
+                  <div className="max-h-36 overflow-y-auto divide-y divide-emerald-900/8 text-[11px]">
+                    {bulkParsedRows.slice(0, 15).map((r, idx) => (
+                      <div key={idx} className="py-1 flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold text-emerald-950 dark:text-emerald-100">
+                          {r.displayName} ({r.nic || r.email})
+                        </span>
+                        <span className="text-emerald-900/70 dark:text-emerald-200/75">
+                          {r.designation} · {r.staffDivision} · {STAFF_ROLE_LABELS[r.role]?.[lang] || r.role}
+                        </span>
+                      </div>
+                    ))}
+                    {bulkParsedRows.length > 15 && (
+                      <p className="pt-1 text-emerald-900/65 dark:text-emerald-200/65">
+                        +{bulkParsedRows.length - 15} more rows...
+                      </p>
+                    )}
                   </div>
-                  <div className="text-left sm:text-right text-[11px] text-emerald-900/70 dark:text-emerald-200/75 shrink-0">
-                    <p className="font-semibold text-emerald-950 dark:text-emerald-100">
-                      {log.actorName}
-                    </p>
-                    <p className="font-mono-tabular">
-                      {log.actorRole} · {log.actorEmail}
-                    </p>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {subView === 'vault' && isSuperAdmin && (
-        <div className="space-y-6">
-          <section className="glass-royal rounded-2xl p-6 text-white space-y-4">
-            <div className="flex items-start gap-3">
-              <ShieldAlert className="w-6 h-6 text-amber-300 shrink-0 mt-0.5" />
-              <div>
-                <h3 className="text-base font-bold">
-                  {t(
-                    lang,
-                    'System Admin හට නොපෙනෙන Super Admin පාලන මැදිරිය',
-                    'Invisible Super Admin Governance Vault',
-                    'மறைமுக Super Admin கட்டுப்பாட்டுப் பகுதி'
-                  )}
-                </h3>
-                <p className="text-xs text-emerald-100/85 mt-1 leading-relaxed">
-                  Accounts listed here are stored in an isolated Firestore collection (/super_admins) completely inaccessible to System Admins and Officers.
-                </p>
-              </div>
-            </div>
-          </section>
-
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <section className="lg:col-span-5 glass-surface rounded-2xl p-6 space-y-4">
-              <h4 className="text-sm font-bold text-emerald-950 dark:text-emerald-50 flex items-center gap-2">
-                <UserPlus className="w-4 h-4 text-emerald-800 dark:text-emerald-300" />
-                <span>Designate Hidden Super Admin</span>
-              </h4>
-              {saNotice && (
-                <div className="rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 p-3 text-xs text-rose-800 dark:text-rose-200">
-                  {saNotice}
                 </div>
               )}
-              <form onSubmit={handleAddSuperAdminSubmit} className="space-y-3">
-                <input
-                  type="text"
-                  required
-                  value={saUid}
-                  onChange={(e) => setSaUid(e.target.value)}
-                  placeholder="Firebase User UID"
-                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-emerald-950/70 border border-emerald-900/15 dark:border-emerald-700/50 text-xs font-mono-tabular text-emerald-950 dark:text-emerald-50"
-                />
-                <input
-                  type="email"
-                  required
-                  value={saEmail}
-                  onChange={(e) => setSaEmail(e.target.value)}
-                  placeholder="Google Email"
-                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-emerald-950/70 border border-emerald-900/15 dark:border-emerald-700/50 text-xs text-emerald-950 dark:text-emerald-50"
-                />
-                <input
-                  type="text"
-                  required
-                  value={saName}
-                  onChange={(e) => setSaName(e.target.value)}
-                  placeholder="Display Name"
-                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-emerald-950/70 border border-emerald-900/15 dark:border-emerald-700/50 text-xs text-emerald-950 dark:text-emerald-50"
-                />
+
+              {bulkSummary && (
+                <div className="rounded-xl bg-emerald-50/90 dark:bg-emerald-950/70 border border-emerald-200 dark:border-emerald-700 p-3 text-xs space-y-1">
+                  <p className="font-bold text-emerald-900 dark:text-emerald-100">
+                    {t(lang, 'සාර්ථකව සැකසූ ගිණුම්:', 'Provisioned:', 'உருவாக்கப்பட்டவை:')} {bulkSummary.created}
+                  </p>
+                  {bulkSummary.skipped.length > 0 && (
+                    <div className="text-[11px] text-rose-700 dark:text-rose-300 space-y-0.5 max-h-28 overflow-y-auto">
+                      <p className="font-semibold">{t(lang, 'මඟහරින ලද පේළි:', 'Skipped / Errors:', 'தவிர்க்கப்பட்டவை:')}</p>
+                      {bulkSummary.skipped.map((errLine, idx) => (
+                        <p key={idx}>• {errLine}</p>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {showCreateForm && (
+            <form onSubmit={handleProvisionSubmit} className="glass-surface rounded-2xl p-6 space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-emerald-950 dark:text-emerald-50">
+                  {t(
+                    lang,
+                    'නව නිලධාරී / පරිපාලන ගිණුම (NIC + මුරපද පිවිසුම)',
+                    'Provision Officer Account (NIC + Password Login)',
+                    'புதிய உத்தியோகத்தர் கணக்கு உருவாக்கம்'
+                  )}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setShowCreateForm(false)}
+                  className="text-emerald-900/60 dark:text-emerald-200/70 hover:text-emerald-950"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-[11px] font-semibold text-emerald-900/80 dark:text-emerald-200 mb-1">
+                    {t(lang, 'ජා.හැ.අංකය (NIC - Login ID) *', 'NIC Number (Login ID) *', 'தேசிய அடையாள அட்டை எண் *')}
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={newNic}
+                    onChange={(e) => setNewNic(e.target.value)}
+                    placeholder="199512345678 / 951234567V"
+                    className="w-full px-3 py-2 rounded-xl border border-emerald-900/15 dark:border-emerald-400/20 bg-white dark:bg-emerald-950/80 text-xs text-emerald-950 dark:text-emerald-50 font-mono-tabular"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-emerald-900/80 dark:text-emerald-200 mb-1">
+                    {t(lang, 'මුරපදය (අවම අක්ෂර 6) *', 'Password (min 6 chars) *', 'கடவுச்சொல் *')}
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="Temp@1234"
+                    className="w-full px-3 py-2 rounded-xl border border-emerald-900/15 dark:border-emerald-400/20 bg-white dark:bg-emerald-950/80 text-xs text-emerald-950 dark:text-emerald-50"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-emerald-900/80 dark:text-emerald-200 mb-1">
+                    {t(lang, 'සම්පූර්ණ නම *', 'Full Name *', 'முழுப் பெயர் *')}
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={newName}
+                    onChange={(e) => setNewName(e.target.value)}
+                    placeholder="කේ. ඒ. නිමල් පෙරේරා"
+                    className="w-full px-3 py-2 rounded-xl border border-emerald-900/15 dark:border-emerald-400/20 bg-white dark:bg-emerald-950/80 text-xs text-emerald-950 dark:text-emerald-50"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-emerald-900/80 dark:text-emerald-200 mb-1">
+                    {t(lang, 'තනතුර (Designation)', 'Designation', 'பதவி')}
+                  </label>
+                  <input
+                    type="text"
+                    value={newDesignation}
+                    onChange={(e) => setNewDesignation(e.target.value)}
+                    placeholder="සමාජ සේවා විෂය නිලධාරී"
+                    className="w-full px-3 py-2 rounded-xl border border-emerald-900/15 dark:border-emerald-400/20 bg-white dark:bg-emerald-950/80 text-xs text-emerald-950 dark:text-emerald-50"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-emerald-900/80 dark:text-emerald-200 mb-1">
+                    {t(lang, 'කාර්යාල අංශය (Division)', 'Office Division / Branch', 'அலுவலகப் பிரிவு')}
+                  </label>
+                  <select
+                    value={newDivision}
+                    onChange={(e) => setNewDivision(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-emerald-900/15 dark:border-emerald-400/20 bg-white dark:bg-emerald-950/80 text-xs text-emerald-950 dark:text-emerald-50"
+                  >
+                    {DS_DIVISIONS.map((div) => (
+                      <option key={div} value={div}>
+                        {div}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-emerald-900/80 dark:text-emerald-200 mb-1">
+                    {t(lang, 'පද්ධති කාර්යභාරය (Role)', 'System Role', 'பங்கு')}
+                  </label>
+                  <select
+                    value={newRole}
+                    onChange={(e) => setNewRole(e.target.value as StaffRole)}
+                    className="w-full px-3 py-2 rounded-xl border border-emerald-900/15 dark:border-emerald-400/20 bg-white dark:bg-emerald-950/80 text-xs text-emerald-950 dark:text-emerald-50"
+                  >
+                    {ASSIGNABLE_ROLES.map((r) => (
+                      <option key={r} value={r}>
+                        {STAFF_ROLE_LABELS[r][lang]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="sm:col-span-2 lg:col-span-3">
+                  <label className="block text-[11px] font-semibold text-emerald-900/80 dark:text-emerald-200 mb-1">
+                    {t(lang, 'විකල්ප Email (හිස්ව තැබුවහොත් NIC පිවිසුම පමණි)', 'Optional Email (Leave blank for direct NIC login)', 'விருப்ப மின்னஞ்சல்')}
+                  </label>
+                  <input
+                    type="email"
+                    value={newEmail}
+                    onChange={(e) => setNewEmail(e.target.value)}
+                    placeholder="optional@gmail.com"
+                    className="w-full px-3 py-2 rounded-xl border border-emerald-900/15 dark:border-emerald-400/20 bg-white dark:bg-emerald-950/80 text-xs text-emerald-950 dark:text-emerald-50"
+                  />
+                </div>
+              </div>
+
+              {/* Profile Photo Upload */}
+              <div className="flex flex-wrap items-center gap-4 pt-1">
+                {newPhoto ? (
+                  <img
+                    src={newPhoto}
+                    alt="Preview"
+                    referrerPolicy="no-referrer"
+                    className="w-14 h-14 rounded-2xl object-cover border border-emerald-900/20"
+                  />
+                ) : (
+                  <div className="w-14 h-14 rounded-2xl bg-emerald-900/10 dark:bg-emerald-800/40 flex items-center justify-center text-emerald-800 dark:text-emerald-200">
+                    <Camera className="w-6 h-6" />
+                  </div>
+                )}
+                <div className="flex flex-wrap items-center gap-2 flex-1">
+                  <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white dark:bg-emerald-900/50 border border-emerald-900/15 dark:border-emerald-400/25 text-xs font-semibold cursor-pointer hover:bg-emerald-50">
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{t(lang, 'ඡායාරූපය තෝරන්න', 'Upload Photo', 'படம் பதிவேற்றவும்')}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) handlePhotoFileUpload(f, setNewPhoto);
+                      }}
+                    />
+                  </label>
+                  <input
+                    type="text"
+                    value={newPhoto}
+                    onChange={(e) => setNewPhoto(e.target.value)}
+                    placeholder={t(lang, 'හෝ ඡායාරූප URL (https://...)', 'Or paste photo URL', 'அல்லது பட URL')}
+                    className="flex-1 min-w-[200px] px-3 py-2 rounded-xl border border-emerald-900/15 dark:border-emerald-400/20 bg-white dark:bg-emerald-950/80 text-xs text-emerald-950 dark:text-emerald-50"
+                  />
+                </div>
+              </div>
+
+              {/* Core DS Branch (01–08), Social Services Section (01–16) & Custom Subject Assignment */}
+              {!isExecutiveRole(newRole) && (
+                  <div className="space-y-3 pt-2">
+                    <div className="space-y-1.5">
+                      <p className="text-[11px] font-bold text-slate-900 dark:text-slate-100">
+                        {t(
+                          lang,
+                          'ප්‍රධාන කාර්යාල අංශ (01–08 Core DS Branches):',
+                          'Select Assigned Core DS Branches (01–08):',
+                          'பிரதான செயலகப் பிரிவுகள் (01–08):'
+                        )}
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {DS_BRANCHES_8.map((br) => {
+                          const brId = br.id as BranchId;
+                          const on = newBranches.includes(brId);
+                          return (
+                            <button
+                              key={br.id}
+                              type="button"
+                              onClick={() =>
+                                setNewBranches((prev) =>
+                                  prev.includes(brId) ? prev.filter((x) => x !== brId) : [...prev, brId]
+                                )
+                              }
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+                                on
+                                  ? 'bg-purple-700 text-white border-purple-700'
+                                  : 'bg-white dark:bg-slate-900/60 text-slate-800 dark:text-slate-200 border-slate-300 dark:border-slate-700'
+                              }`}
+                            >
+                              {lang === 'si' ? br.labelSi : lang === 'ta' ? br.labelTa : br.labelEn}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <p className="text-[11px] font-bold text-slate-900 dark:text-slate-100">
+                        {t(lang, 'විශේෂ නිලධාරී විෂයයන් (Custom Subjects)', 'Custom Assigned Subjects', 'விசேட விடயங்கள்')}
+                      </p>
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={newSubjectInput}
+                          onChange={(e) => setNewSubjectInput(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              const val = newSubjectInput.trim();
+                              if (val && !newCustomSubjects.includes(val)) {
+                                setNewCustomSubjects((prev) => [...prev, val]);
+                              }
+                              setNewSubjectInput('');
+                            }
+                          }}
+                          placeholder={t(lang, 'උදා: විදාතා, හැඳුනුම්පත්, විශ්‍රාම වැටුප්...', 'e.g., Vidatha, Pensions, NIC...', 'விடயம்')}
+                          className="glass-input flex-1 px-3 py-1.5 rounded-lg text-xs"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const val = newSubjectInput.trim();
+                            if (val && !newCustomSubjects.includes(val)) {
+                              setNewCustomSubjects((prev) => [...prev, val]);
+                            }
+                            setNewSubjectInput('');
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-cyan-600 text-white text-xs font-semibold cursor-pointer"
+                        >
+                          {t(lang, 'එක් කරන්න', 'Add', 'சேர்')}
+                        </button>
+                      </div>
+                      {newCustomSubjects.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {newCustomSubjects.map((s) => (
+                            <span
+                              key={s}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-cyan-500/15 text-cyan-900 dark:text-cyan-200 border border-cyan-400/35 text-[11px] font-semibold"
+                            >
+                              <span>{s}</span>
+                              <button
+                                type="button"
+                                onClick={() => setNewCustomSubjects((prev) => prev.filter((x) => x !== s))}
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <p className="text-[11px] font-bold text-slate-900 dark:text-slate-100">
+                      {t(
+                        lang,
+                        'සමාජ සේවා විෂය කොටස් (16) සහ උප කොටස් තෝරන්න:',
+                        'Select Assigned Social Services Sections (01–16) & Sub-Sections:',
+                        'ஒதுக்கப்பட்ட பிரிவுகள் மற்றும் துணைப் பிரிவுகளைத் தேர்ந்தெடுக்கவும்:'
+                      )}
+                    </p>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-64 overflow-y-auto pr-1">
+                      {SERVICE_SECTIONS_16.map((sec) => {
+                        const secId = sec.id as SectionId;
+                        const checked = newSections.includes(secId);
+                        return (
+                          <div
+                            key={sec.id}
+                            className={`rounded-xl p-2.5 border text-xs ${
+                              checked
+                                ? 'bg-emerald-50/90 dark:bg-emerald-900/40 border-emerald-400/50'
+                                : 'bg-white/60 dark:bg-emerald-950/40 border-emerald-900/10'
+                            }`}
+                          >
+                            <label className="flex items-center gap-2 font-bold text-emerald-950 dark:text-emerald-50 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => toggleNewFormSection(secId)}
+                                className="rounded text-emerald-700"
+                              />
+                              <span>{lang === 'si' ? sec.labelSi : lang === 'ta' ? sec.labelTa : sec.labelEn}</span>
+                            </label>
+                            {sec.subSections.length > 0 && (
+                              <div className="pl-5 pt-1.5 flex flex-wrap gap-1">
+                                {sec.subSections.map((sub) => {
+                                  const subOn = newSubSections.includes(sub.id);
+                                  return (
+                                    <button
+                                      key={sub.id}
+                                      type="button"
+                                      onClick={() => toggleNewFormSubSection(secId, sub.id)}
+                                      className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border transition-colors ${
+                                        subOn
+                                          ? 'bg-emerald-900 dark:bg-emerald-600 text-white border-emerald-900'
+                                          : 'bg-white dark:bg-emerald-950 text-emerald-900/75 dark:text-emerald-200/80 border-emerald-900/15'
+                                      }`}
+                                      title={sub.labelSi}
+                                    >
+                                      {sub.id}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowCreateForm(false)}
+                  className="px-4 py-2 rounded-xl text-xs font-semibold bg-emerald-900/5 dark:bg-emerald-900/40 text-emerald-900 dark:text-emerald-100"
+                >
+                  {t(lang, 'අවලංගු කරන්න', 'Cancel', 'ரத்து செய்')}
+                </button>
                 <button
                   type="submit"
-                  className="w-full py-2.5 rounded-xl bg-emerald-950 text-amber-200 text-xs font-semibold hover:bg-emerald-900 transition-colors"
+                  disabled={creating}
+                  className="px-4 py-2 rounded-xl text-xs font-semibold bg-emerald-900 dark:bg-emerald-600 text-white hover:bg-emerald-800 transition-colors"
                 >
-                  Add to Hidden Super Admin Vault
+                  {creating
+                    ? t(lang, 'සාදමින්...', 'Creating...', 'உருவாக்குகிறது...')
+                    : t(lang, 'ගිණුම සාදා අනුමත කරන්න', 'Create & Activate Officer', 'உருவாக்கி செயற்படுத்துக')}
                 </button>
-              </form>
-            </section>
+              </div>
+            </form>
+          )}
 
-            <section className="lg:col-span-7 glass-surface rounded-2xl p-6 space-y-4">
-              <h4 className="text-sm font-bold text-emerald-950 dark:text-emerald-50 flex items-center gap-2">
-                <KeyRound className="w-4 h-4 text-emerald-800 dark:text-emerald-300" />
-                <span>Active Hidden Super Admins</span>
-              </h4>
-              <div className="divide-y divide-emerald-900/10 dark:divide-emerald-800/40 border border-emerald-900/10 dark:border-emerald-700/40 rounded-xl bg-white/75 dark:bg-emerald-950/50">
-                <div className="px-4 py-3 flex items-center justify-between text-xs">
-                  <div>
-                    <p className="font-bold text-emerald-950 dark:text-emerald-50">Primary Root Super Admin</p>
-                    <p className="text-emerald-900/70 dark:text-emerald-200/75 font-mono-tabular">
-                      {BOOTSTRAP_SUPER_ADMIN_EMAIL}
-                    </p>
-                  </div>
-                  <span className="inline-flex items-center gap-1 text-emerald-800 dark:text-emerald-300 font-semibold">
-                    <UserCheck className="w-4 h-4" />
-                    Bootstrap Protected
-                  </span>
-                </div>
-                {superAdmins.map((sa) => (
-                  <div
-                    key={sa.uid}
-                    className="px-4 py-3 flex items-center justify-between text-xs"
-                  >
-                    <div>
-                      <p className="font-bold text-emerald-950 dark:text-emerald-50">{sa.displayName}</p>
-                      <p className="text-emerald-900/70 dark:text-emerald-200/75 font-mono-tabular">
-                        {sa.email} · {sa.uid}
-                      </p>
+          {/* Search & Branch Filter Toolbar */}
+          <div className="glass-surface rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center gap-3">
+            <div className="relative flex-1 min-w-0">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={officerSearch}
+                onChange={(e) => setOfficerSearch(e.target.value)}
+                placeholder={t(
+                  lang,
+                  'නිලධාරී නම, NIC අංකය, තනතුර හෝ අංශය අනුව සොයන්න...',
+                  'Search officer by NIC, Name, Designation or Branch...',
+                  'NIC, பெயர், பதவி அல்லது பிரிவு மூலம் தேடுக...'
+                )}
+                className="glass-input w-full pl-9 pr-3 py-2 rounded-xl text-xs"
+              />
+            </div>
+            <select
+              value={officerBranchFilter}
+              onChange={(e) => setOfficerBranchFilter(e.target.value)}
+              className="glass-input px-3 py-2 rounded-xl text-xs font-semibold sm:w-56"
+            >
+              <option value="all">{t(lang, 'සියලුම අංශ', 'All Branches', 'அனைத்து பிரிவுகளும்')} ({sortedStaff.length})</option>
+              {DS_BRANCHES_8.map((br) => (
+                <option key={br.id} value={br.id}>
+                  {br.codeNumber} — {lang === 'si' ? br.shortSi : lang === 'ta' ? br.shortTa : br.shortEn}
+                </option>
+              ))}
+              <option value="social_services">{t(lang, 'සමාජ සේවා අංශය', 'Social Services Unit', 'சமூக சேவைப் பிரிவு')}</option>
+            </select>
+            <span className="text-[11px] font-bold font-mono-tabular text-slate-600 dark:text-slate-300 shrink-0">
+              {filteredStaff.length} / {sortedStaff.length}
+            </span>
+          </div>
+
+          {filteredStaff.length === 0 && (
+            <div className="glass-surface rounded-2xl p-8 text-center text-xs text-slate-600 dark:text-slate-300">
+              {t(lang, 'සෙවීමට ගැලපෙන නිලධාරීන් හමු නොවීය.', 'No officers match your search.', 'பொருந்தும் உத்தியோகத்தர்கள் இல்லை.')}
+            </div>
+          )}
+
+          {/* Staff Cards */}
+          {filteredStaff.map((staff) => {
+            const isSelf = staff.uid === currentUserUid;
+            const isBusy = busyId === staff.uid;
+            const isExec = isExecutiveRole(staff.role);
+            const assignedBrs = Array.isArray(staff.assignedBranches) ? staff.assignedBranches : [];
+            const assignedSecs = Array.isArray(staff.assignedSections) ? staff.assignedSections : [];
+            const assignedSubs = Array.isArray(staff.assignedSubSections) ? staff.assignedSubSections : [];
+            const customSubjects = Array.isArray(staff.customOfficerSubjects) ? staff.customOfficerSubjects : [];
+            const assignedChapters = Array.isArray(staff.adminReportChapters) ? staff.adminReportChapters : [];
+            const isEditingProf = editingProfileUid === staff.uid;
+            const expandedSec = expandedStaffSections[staff.uid] || null;
+            const showChapters = Boolean(expandedChaptersUid[staff.uid]);
+            const canResetViaEmail = staff.email && !isSyntheticNicEmail(staff.email);
+
+            return (
+              <div key={staff.uid} className="glass-surface rounded-2xl p-5 space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                  {/* Profile Picture ABOVE Name & Designation */}
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-3.5 min-w-0">
+                    <div className="flex flex-col items-start gap-2">
+                      {staff.photoURL ? (
+                        <img
+                          src={staff.photoURL}
+                          alt={staff.displayName}
+                          referrerPolicy="no-referrer"
+                          className="w-16 h-16 rounded-2xl object-cover border-2 border-emerald-800/25 dark:border-emerald-400/30 shadow-sm shrink-0"
+                        />
+                      ) : (
+                        <div className="w-16 h-16 rounded-2xl bg-emerald-900/10 dark:bg-emerald-800/50 text-emerald-800 dark:text-emerald-200 flex items-center justify-center shrink-0">
+                          <UserCheck className="w-7 h-7" />
+                        </div>
+                      )}
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-bold text-sm text-emerald-950 dark:text-emerald-50">
+                            {staff.displayName}
+                          </span>
+                          <span
+                            className={`text-[11px] font-semibold ${
+                              staff.status === 'active'
+                                ? 'text-emerald-700 dark:text-emerald-300'
+                                : staff.status === 'pending'
+                                ? 'text-amber-700 dark:text-amber-300'
+                                : 'text-rose-700 dark:text-rose-300'
+                            }`}
+                          >
+                            · {staff.status.toUpperCase()}
+                          </span>
+                        </div>
+                        <p className="text-xs font-medium text-emerald-900/80 dark:text-emerald-200/80">
+                          {staff.designation} · {STAFF_ROLE_LABELS[staff.role]?.[lang] || staff.role}
+                        </p>
+                        {staff.staffDivision && (
+                          <p className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-300 flex items-center gap-1 mt-0.5">
+                            <Building2 className="w-3 h-3 shrink-0" />
+                            <span>{staff.staffDivision}</span>
+                          </p>
+                        )}
+                        <p className="text-[11px] text-emerald-900/65 dark:text-emerald-200/65 font-mono-tabular">
+                          {staff.nic ? `NIC: ${staff.nic} · ` : ''}
+                          {isSyntheticNicEmail(staff.email) ? 'NIC Password Account' : staff.email}
+                        </p>
+                      </div>
                     </div>
-                    {sa.uid !== currentUserUid && (
+                  </div>
+
+                  {/* Role, Status & Actions */}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => (isEditingProf ? setEditingProfileUid(null) : startEditProfile(staff))}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white dark:bg-emerald-950/80 border border-emerald-900/15 dark:border-emerald-400/20 text-xs font-semibold text-emerald-900 dark:text-emerald-100 hover:bg-emerald-50"
+                    >
+                      <Camera className="w-3.5 h-3.5" />
+                      <span>{t(lang, 'ඡායාරූප/NIC', 'Photo/NIC', 'படம்/NIC')}</span>
+                    </button>
+
+                    {canResetViaEmail && (
                       <button
                         type="button"
-                        onClick={() => setConfirmRemoveSa(sa)}
-                        className="p-1.5 rounded-lg text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-950/60"
+                        disabled={isBusy}
+                        onClick={async () => {
+                          setBusyId(staff.uid);
+                          try {
+                            await onSendPasswordReset(staff);
+                            setToast({
+                              type: 'ok',
+                              text: t(
+                                lang,
+                                `${staff.email} වෙත මුරපද Reset සබැඳිය යවන ලදී.`,
+                                `Password reset link sent to ${staff.email}.`,
+                                `${staff.email} க்கு கடவுச்சொல் மீட்டமைப்பு இணைப்பு அனுப்பப்பட்டது.`
+                              ),
+                            });
+                          } catch (err) {
+                            setToast({
+                              type: 'err',
+                              text: err instanceof Error ? err.message : 'Failed to send reset link.',
+                            });
+                          } finally {
+                            setBusyId(null);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white dark:bg-emerald-950/80 border border-emerald-900/15 dark:border-emerald-400/20 text-xs font-semibold text-emerald-900 dark:text-emerald-100 hover:bg-emerald-50"
+                      >
+                        <KeyRound className="w-3.5 h-3.5" />
+                        <span>{t(lang, 'Reset PW', 'Reset PW', 'Reset PW')}</span>
+                      </button>
+                    )}
+
+                    <select
+                      aria-label="Role"
+                      disabled={isBusy || isSelf}
+                      value={staff.role === 'officer' ? 'subject_officer' : staff.role}
+                      onChange={(e) => handleRoleChange(staff, e.target.value as StaffRole)}
+                      className="px-2.5 py-1.5 rounded-xl border border-emerald-900/15 dark:border-emerald-400/20 bg-white dark:bg-emerald-950/80 text-xs font-semibold text-emerald-950 dark:text-emerald-50"
+                    >
+                      {ASSIGNABLE_ROLES.map((r) => (
+                        <option key={r} value={r}>
+                          {STAFF_ROLE_LABELS[r][lang]}
+                        </option>
+                      ))}
+                    </select>
+
+                    <select
+                      aria-label="Status"
+                      disabled={isBusy || isSelf}
+                      value={staff.status}
+                      onChange={(e) => handleStatusChange(staff, e.target.value as StaffStatus)}
+                      className="px-2.5 py-1.5 rounded-xl border border-emerald-900/15 dark:border-emerald-400/20 bg-white dark:bg-emerald-950/80 text-xs font-semibold text-emerald-950 dark:text-emerald-50"
+                    >
+                      <option value="pending">Pending</option>
+                      <option value="active">Active</option>
+                      <option value="suspended">Suspended</option>
+                    </select>
+
+                    {!isSelf && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() =>
+                          setConfirmState({
+                            title: t(lang, 'නිලධාරී ඉවත් කරන්නද?', 'Remove Officer Account?', 'உத்தியோகத்தரை நீக்கவா?'),
+                            message: `${staff.displayName} (${staff.nic || staff.email})`,
+                            onConfirm: () => onDeleteStaff(staff),
+                          })
+                        }
+                        className="p-2 rounded-xl text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/60"
+                        title={t(lang, 'ඉවත් කරන්න', 'Remove', 'நீக்கு')}
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
                     )}
                   </div>
-                ))}
+                </div>
+
+                {/* Inline Edit Name / Designation / Division / NIC / Photo */}
+                {isEditingProf && (
+                  <div className="rounded-xl bg-white/80 dark:bg-emerald-950/60 border border-emerald-900/12 dark:border-emerald-400/20 p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 items-end">
+                    <div>
+                      <label className="block text-[10px] font-semibold text-emerald-900/75 dark:text-emerald-200 mb-1">
+                        {t(lang, 'නම', 'Name', 'பெயர்')}
+                      </label>
+                      <input
+                        type="text"
+                        value={editName}
+                        onChange={(e) => setEditName(e.target.value)}
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-emerald-900/15 dark:border-emerald-400/20 bg-white dark:bg-emerald-950 text-xs text-emerald-950 dark:text-emerald-50"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-semibold text-emerald-900/75 dark:text-emerald-200 mb-1">
+                        {t(lang, 'තනතුර', 'Designation', 'பதவி')}
+                      </label>
+                      <input
+                        type="text"
+                        value={editDesignation}
+                        onChange={(e) => setEditDesignation(e.target.value)}
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-emerald-900/15 dark:border-emerald-400/20 bg-white dark:bg-emerald-950 text-xs text-emerald-950 dark:text-emerald-50"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-semibold text-emerald-900/75 dark:text-emerald-200 mb-1">
+                        {t(lang, 'කාර්යාල අංශය', 'Division', 'பிரிவு')}
+                      </label>
+                      <select
+                        value={editDivision}
+                        onChange={(e) => setEditDivision(e.target.value)}
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-emerald-900/15 dark:border-emerald-400/20 bg-white dark:bg-emerald-950 text-xs text-emerald-950 dark:text-emerald-50"
+                      >
+                        {DS_DIVISIONS.map((d) => (
+                          <option key={d} value={d}>
+                            {d}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-semibold text-emerald-900/75 dark:text-emerald-200 mb-1">
+                        {t(lang, 'ජා.හැ.අංකය (NIC)', 'NIC Number', 'NIC எண்')}
+                      </label>
+                      <input
+                        type="text"
+                        value={editNic}
+                        onChange={(e) => setEditNic(e.target.value)}
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-emerald-900/15 dark:border-emerald-400/20 bg-white dark:bg-emerald-950 text-xs text-emerald-950 dark:text-emerald-50 font-mono-tabular"
+                      />
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <label className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-900/10 dark:bg-emerald-800/50 text-emerald-950 dark:text-emerald-100 text-[11px] font-semibold cursor-pointer shrink-0">
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>{t(lang, 'Photo', 'Photo', 'படம்')}</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (f) handlePhotoFileUpload(f, setEditPhoto);
+                          }}
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => saveEditProfile(staff.uid)}
+                        className="flex-1 inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-900 dark:bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-800"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>{t(lang, 'සුරකින්න', 'Save', 'சேமி')}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* 8 Core DS Branches + Custom Subjects + 16 Social Services Sections Assignment */}
+                <div className="pt-2 border-t border-slate-900/10 dark:border-white/10 space-y-2.5">
+                  <p className="text-[11px] font-bold text-slate-900 dark:text-slate-100">
+                    {isExec
+                      ? t(
+                          lang,
+                          'විධායක අධීක්ෂණය: සියලුම අංශ 08 සහ සමාජ සේවා කොටස් 16 සඳහා ප්‍රවේශය ඇත',
+                          'Executive Oversight: Access granted to all 8 Core DS Branches & 16 Social Services Sections',
+                          'அனைத்து 8 பிரிவுகள் மற்றும் 16 சமூக சேவைப் பிரிவுகளுக்கும் முழு அணுகல் உள்ளது'
+                        )
+                      : t(
+                          lang,
+                          `පැවරූ අංශ (${assignedBrs.length}/8), සමාජ සේවා කොටස් (${assignedSecs.length}/16) සහ උප කොටස් (${assignedSubs.length}):`,
+                          `Assigned Branches (${assignedBrs.length}/8), Sections (${assignedSecs.length}/16) & Sub-Sections (${assignedSubs.length}):`,
+                          `ஒதுக்கப்பட்ட பிரிவுகள் (${assignedBrs.length}/8, ${assignedSecs.length}/16):`
+                        )}
+                  </p>
+
+                  {!isExec && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {DS_BRANCHES_8.map((br) => {
+                        const brId = br.id as BranchId;
+                        const active = assignedBrs.includes(brId);
+                        return (
+                          <button
+                            key={br.id}
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleToggleBranch(staff, brId)}
+                            className={`px-2.5 py-1 text-[11px] font-semibold rounded-lg border transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-purple-700 text-white border-purple-700'
+                                : 'bg-white dark:bg-slate-900/60 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700 hover:bg-purple-50 dark:hover:bg-slate-800'
+                            }`}
+                          >
+                            {lang === 'si' ? br.labelSi : lang === 'ta' ? br.labelTa : br.labelEn}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Per-officer Custom Subjects */}
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {customSubjects.map((subj) => (
+                        <span
+                          key={subj}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-cyan-500/15 dark:bg-cyan-400/15 border border-cyan-400/35 text-[11px] font-semibold text-cyan-950 dark:text-cyan-200"
+                        >
+                          <span>{subj}</span>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleRemoveCustomSubject(staff, subj)}
+                            className="hover:text-rose-600 cursor-pointer"
+                            title={t(lang, 'ඉවත් කරන්න', 'Remove', 'நீக்கு')}
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </span>
+                      ))}
+                      <input
+                        type="text"
+                        value={subjectDraftByUid[staff.uid] || ''}
+                        onChange={(e) =>
+                          setSubjectDraftByUid((prev) => ({ ...prev, [staff.uid]: e.target.value }))
+                        }
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleAddCustomSubject(staff);
+                          }
+                        }}
+                        placeholder={t(lang, '+ විෂයයක් එක් කර Enter', '+ Add subject & Enter', '+ விடயம் சேர்')}
+                        className="glass-input px-2.5 py-1 rounded-lg text-[11px] w-48"
+                      />
+                      <button
+                        type="button"
+                        disabled={isBusy || !(subjectDraftByUid[staff.uid] || '').trim()}
+                        onClick={() => handleAddCustomSubject(staff)}
+                        className="px-2.5 py-1 rounded-lg bg-cyan-600 text-white text-[11px] font-semibold disabled:opacity-45 cursor-pointer"
+                      >
+                        +
+                      </button>
+                    </div>
+                  </div>
+
+                  {!isExec && (() => {
+                    const isSsAssigned = assignedSecs.length > 0 || (staff.staffDivision || '').toLowerCase().includes('social');
+                    const showSs = Boolean(showSsMatrixByUid[staff.uid]) || (assignedBrs.length === 0) || isSsAssigned;
+                    const visibleMatrixSections = showSsMatrixByUid[staff.uid]
+                      ? SERVICE_SECTIONS_16
+                      : assignedSecs.length > 0 && assignedBrs.length > 0
+                      ? SERVICE_SECTIONS_16.filter((sec) => assignedSecs.includes(sec.id as SectionId))
+                      : SERVICE_SECTIONS_16;
+                    return (
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                          {assignedSecs.length > 0
+                            ? t(lang, `පැවරූ විෂය කොටස් (${assignedSecs.length})`, `Assigned Social Services Subjects (${assignedSecs.length})`, `ஒதுக்கப்பட்ட விடயங்கள் (${assignedSecs.length})`)
+                            : t(lang, 'සමාජ සේවා විෂය කොටස් (අවශ්‍ය නම් පමණක්)', 'Social Services Subjects (optional)', 'சமூக சேவை விடயங்கள்')}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setShowSsMatrixByUid((prev) => ({
+                              ...prev,
+                              [staff.uid]: !prev[staff.uid],
+                            }))
+                          }
+                          className="text-[11px] font-semibold text-purple-700 dark:text-purple-300 hover:underline cursor-pointer"
+                        >
+                          {showSsMatrixByUid[staff.uid]
+                            ? t(lang, 'සඟවන්න', 'Show Assigned Only', 'சுருக்கு')
+                            : showSs
+                            ? t(lang, 'සියලුම 16 පෙන්වන්න / සංස්කරණය', 'Manage All 16 Subjects', 'அனைத்து 16 காட்டு')
+                            : t(lang, '+ සමාජ සේවා විෂය පවරන්න', '+ Assign Social Services Subjects', '+ சமூக சேவை சேர்')}
+                        </button>
+                      </div>
+
+                      {showSs && (
+                        <>
+                          <div className="flex flex-wrap gap-1.5">
+                            {visibleMatrixSections.map((sec) => {
+                              const secId = sec.id as SectionId;
+                              const active = assignedSecs.includes(secId);
+                              const isExp = expandedSec === secId;
+                              return (
+                                <div key={sec.id} className="inline-flex items-center rounded-lg border border-slate-300 dark:border-slate-600 overflow-hidden">
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => handleToggleSection(staff, secId)}
+                                    className={`px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                                      active
+                                        ? 'bg-emerald-700 text-white'
+                                        : 'bg-white dark:bg-emerald-950/60 text-emerald-900/80 dark:text-emerald-200/80 hover:bg-emerald-50'
+                                    }`}
+                                  >
+                                    {sec.id}. {lang === 'si' ? sec.shortSi : lang === 'ta' ? sec.shortTa : sec.shortEn}
+                                  </button>
+                                  {sec.subSections.length > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setExpandedStaffSections((prev) => ({
+                                          ...prev,
+                                          [staff.uid]: isExp ? null : secId,
+                                        }))
+                                      }
+                                      className="px-1.5 py-1 bg-slate-100 dark:bg-emerald-900/40 text-slate-800 dark:text-emerald-100 hover:bg-slate-200"
+                                      title={t(lang, 'උප කොටස් තෝරන්න', 'Select Sub-Sections', 'துணைப் பிரிவுகள்')}
+                                    >
+                                      {isExp ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+
+                          {expandedSec && (() => {
+                            const secObj = SERVICE_SECTIONS_16.find((s) => s.id === expandedSec);
+                            if (!secObj || secObj.subSections.length === 0) return null;
+                            const secObjId = secObj.id as SectionId;
+                            return (
+                              <div className="rounded-xl bg-white dark:bg-emerald-950/55 border border-slate-200 dark:border-emerald-400/20 p-3 space-y-2">
+                                <p className="text-[11px] font-bold text-slate-900 dark:text-emerald-100">
+                                  {lang === 'si' ? secObj.labelSi : lang === 'ta' ? secObj.labelTa : secObj.labelEn} —{' '}
+                                  {t(lang, 'උප කොටස් ප්‍රවේශය', 'Sub-Section Access', 'துணைப் பிரிவு அணுகல்')}
+                                </p>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {secObj.subSections.map((sub) => {
+                                    const on = assignedSubs.includes(sub.id);
+                                    return (
+                                      <button
+                                        key={sub.id}
+                                        type="button"
+                                        disabled={isBusy}
+                                        onClick={() => handleToggleSubSection(staff, secObjId, sub.id)}
+                                        className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors text-left ${
+                                          on
+                                            ? 'bg-emerald-700 text-white border-emerald-700'
+                                            : 'bg-white dark:bg-emerald-950 text-slate-800 dark:text-emerald-200 border-slate-300'
+                                        }`}
+                                      >
+                                        {lang === 'si' ? sub.labelSi : lang === 'ta' ? sub.labelTa : sub.labelEn}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            );
+                          })()}
+                        </>
+                      )}
+                    </div>
+                    );
+                  })()}
+                </div>
+
+                {/* Granular Action Permissions */}
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 pt-2 border-t border-emerald-900/10 dark:border-emerald-400/15 text-xs">
+                  {(
+                    [
+                      ['canCreateBeneficiary', t(lang, 'දත්ත ඇතුළත්', 'Create', 'உருவாக்க')],
+                      ['canEditBeneficiary', t(lang, 'දත්ත සංස්කරණ', 'Edit', 'திருத்த')],
+                      ['canDeleteBeneficiary', t(lang, 'දත්ත මැකීම', 'Delete', 'நீக்க')],
+                      ['canManageWelfare', t(lang, 'Excel / වැඩසටහන්', 'Excel & Submit', 'Excel சமர்ப்பி')],
+                      ['canSyncSheets', t(lang, 'Google Sheets', 'Sheets Sync', 'Sheets')],
+                      ['canExportData', t(lang, 'PDF/Word/Excel', 'Export Data', 'ஏற்றுமதி')],
+                    ] as const
+                  ).map(([field, label]) => {
+                    const checked = isExec ? true : Boolean(staff[field]);
+                    return (
+                      <button
+                        key={field}
+                        type="button"
+                        disabled={isBusy || isExec}
+                        onClick={() => handleTogglePerm(staff, field)}
+                        className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-left transition-colors ${
+                          checked
+                            ? 'bg-emerald-50 dark:bg-emerald-900/50 border-emerald-300 dark:border-emerald-600 text-emerald-950 dark:text-emerald-50 font-semibold'
+                            : 'bg-white/60 dark:bg-emerald-950/40 border-emerald-900/10 dark:border-emerald-400/15 text-emerald-900/60 dark:text-emerald-200/60'
+                        }`}
+                      >
+                        <span className="truncate">{label}</span>
+                        {checked ? <Check className="w-3.5 h-3.5 shrink-0" /> : <X className="w-3.5 h-3.5 shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Institutional Governance & Admin Report Permissions + Chapter Assignment */}
+                <div className="pt-2 border-t border-emerald-900/10 dark:border-emerald-400/15 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-[11px] font-bold text-emerald-900/80 dark:text-emerald-200">
+                      {t(
+                        lang,
+                        'ආයතනික පාලන, පාලන වාර්තා සහ කාර්යාල මෙහෙයුම් ප්‍රවේශය:',
+                        'Institutional Governance, Admin Report & Office Ops Access:',
+                        'நிறுவன ஆளுகை & நிர்வாக அறிக்கை அணுகல்:'
+                      )}
+                    </p>
+                    {!isExec && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedChaptersUid((prev) => ({
+                            ...prev,
+                            [staff.uid]: !prev[staff.uid],
+                          }))
+                        }
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-800 dark:text-amber-300 hover:underline"
+                      >
+                        <BookOpen className="w-3.5 h-3.5" />
+                        <span>
+                          {t(
+                            lang,
+                            `පාලන වාර්තා පරිච්ඡේද (${assignedChapters.length}/16)`,
+                            `Admin Report Chapters (${assignedChapters.length}/16)`,
+                            `அறிக்கை அத்தியாயங்கள் (${assignedChapters.length}/16)`
+                          )}
+                        </span>
+                        {showChapters ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
+                    {(
+                      [
+                        [
+                          'canEditResourceProfile',
+                          t(lang, 'සම්පත් පැතිකඩ Update', 'Edit Resource Profile', 'வள விவரக்குறிப்பு'),
+                        ],
+                        [
+                          'canCompileAdminReport',
+                          t(lang, 'මුළු පාලන වාර්තාව සම්පාදනය', 'Chief Report Compiler', 'முழு அறிக்கை தொகுப்பாளர்'),
+                        ],
+                        [
+                          'canEditHrPlan',
+                          t(lang, 'මානව සම්පත් සැලැස්ම (HR)', 'Edit Division HR Plan', 'மனிதவளத் திட்டம்'),
+                        ],
+                        [
+                          'canManageOfficeOps',
+                          t(lang, 'තැපැල්/ඉන්වෙන්ටරි/නඩත්තු', 'Post/Inventory/Maint.', 'தபால்/சரக்கு/பராமரிப்பு'),
+                        ],
+                      ] as const
+                    ).map(([field, label]) => {
+                      const checked = isExec ? true : Boolean(staff[field]);
+                      return (
+                        <button
+                          key={field}
+                          type="button"
+                          disabled={isBusy || isExec}
+                          onClick={() => handleTogglePerm(staff, field)}
+                          className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-left transition-colors ${
+                            checked
+                              ? 'bg-amber-50 dark:bg-amber-900/40 border-amber-300 dark:border-amber-600 text-amber-950 dark:text-amber-50 font-semibold'
+                              : 'bg-white/60 dark:bg-emerald-950/40 border-emerald-900/10 dark:border-emerald-400/15 text-emerald-900/60 dark:text-emerald-200/60'
+                          }`}
+                        >
+                          <span className="truncate">{label}</span>
+                          {checked ? <Check className="w-3.5 h-3.5 shrink-0" /> : <X className="w-3.5 h-3.5 shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {!isExec && showChapters && (
+                    <div className="rounded-xl bg-amber-50/60 dark:bg-amber-950/35 border border-amber-300/50 dark:border-amber-700/50 p-3 space-y-2">
+                      <p className="text-[11px] font-bold text-amber-950 dark:text-amber-100">
+                        {t(
+                          lang,
+                          'මෙම නිලධාරියාට Update කළ හැකි වාර්ෂික පාලන වාර්තා පරිච්ඡේද (01–16) තෝරන්න:',
+                          'Assign Annual Administration Report Chapters (01–16) this officer can edit:',
+                          'இந்த உத்தியோகத்தர் திருத்தக்கூடிய அறிக்கை அத்தியாயங்கள் (01–16):'
+                        )}
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {ADMIN_REPORT_CHAPTERS_16.map((ch) => {
+                          const active = assignedChapters.includes(ch.chapterNo);
+                          return (
+                            <button
+                              key={ch.chapterNo}
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleToggleReportChapter(staff, ch.chapterNo)}
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors text-left ${
+                                active
+                                  ? 'bg-amber-700 dark:bg-amber-600 text-white border-amber-800'
+                                  : 'bg-white dark:bg-emerald-950/75 text-emerald-900/80 dark:text-emerald-200 border-emerald-900/15'
+                              }`}
+                              title={lang === 'si' ? ch.titleSi : ch.titleEn}
+                            >
+                              {ch.chapterNo}. {lang === 'si' ? ch.titleSi : ch.titleEn}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
               </div>
-            </section>
+            );
+          })}
+        </div>
+      )}
+
+      {subTab === 'logs' && (
+        <div className="glass-surface rounded-2xl overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-emerald-900/10 dark:border-emerald-400/15 text-emerald-900/65 dark:text-emerald-200/70">
+                  <th className="py-3 px-4 font-semibold">{t(lang, 'නිලධාරියා', 'Officer', 'உத்தியோகத்தர்')}</th>
+                  <th className="py-3 px-4 font-semibold">{t(lang, 'ක්‍රියාව', 'Action', 'செயல்')}</th>
+                  <th className="py-3 px-4 font-semibold">{t(lang, 'විස්තරය', 'Details', 'விவரம்')}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-emerald-900/8 dark:divide-emerald-400/10">
+                {auditLogs.map((log) => (
+                  <tr key={log.id} className="hover:bg-emerald-50/40 dark:hover:bg-emerald-900/25">
+                    <td className="py-2.5 px-4">
+                      <div className="font-semibold text-emerald-950 dark:text-emerald-50">{log.actorName}</div>
+                      <div className="text-[11px] text-emerald-900/60 dark:text-emerald-200/65">{log.actorRole}</div>
+                    </td>
+                    <td className="py-2.5 px-4 font-mono-tabular font-semibold text-emerald-800 dark:text-emerald-300">
+                      {log.action}
+                    </td>
+                    <td className="py-2.5 px-4 text-emerald-900/80 dark:text-emerald-200/85">{log.details}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         </div>
       )}
 
-      {/* Photo URL Modal */}
-      {photoModalStaff && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-emerald-950/50 dark:bg-black/70 backdrop-blur-sm"
-          role="dialog"
-          aria-modal="true"
-        >
-          <div className="glass-surface max-w-md w-full rounded-2xl p-6 space-y-4 shadow-2xl">
-            <div className="flex items-center justify-between">
-              <h4 className="text-sm font-bold text-emerald-950 dark:text-emerald-50">
-                {t(lang, 'නිලධාරී පැතිකඩ ඡායාරූපය', 'Officer Profile Photo URL', 'சுயவிவரப் புகைப்பட இணைப்பு')}
-              </h4>
-              <button
-                type="button"
-                onClick={() => setPhotoModalStaff(null)}
-                className="p-1 rounded-lg text-emerald-900/60 dark:text-emerald-200/70"
-              >
-                <X className="w-4 h-4" />
-              </button>
+      {subTab === 'super' && isSuperAdmin && (
+        <div className="space-y-4">
+          <div className="glass-surface rounded-2xl p-5 space-y-2 border border-amber-300/60 dark:border-amber-700/60">
+            <div className="flex items-center gap-2 text-amber-800 dark:text-amber-300 font-bold text-sm">
+              <ShieldAlert className="w-4 h-4" />
+              <span>Hidden Super Admin Vault</span>
             </div>
-            <p className="text-xs text-emerald-900/75 dark:text-emerald-200/80">
-              {photoModalStaff.displayName} ({photoModalStaff.designation})
+            <p className="text-xs text-emerald-900/75 dark:text-emerald-200/75">
+              Bootstrap Super Admin ({BOOTSTRAP_SUPER_ADMIN_EMAIL}) and additional Super Admins remain invisible to standard staff.
             </p>
-            <input
-              type="url"
-              value={photoInput}
-              onChange={(e) => setPhotoInput(e.target.value)}
-              placeholder="https://..."
-              className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-emerald-950/70 border border-emerald-900/15 dark:border-emerald-700/50 text-xs text-emerald-950 dark:text-emerald-50"
-            />
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setPhotoModalStaff(null)}
-                className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-emerald-900/5 dark:bg-emerald-900/40 text-emerald-900 dark:text-emerald-100"
-              >
-                {t(lang, 'අවලංගු', 'Cancel', 'ரத்து')}
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  await onUpdateStaff(photoModalStaff.uid, { photoURL: photoInput.trim() });
-                  setPhotoModalStaff(null);
-                }}
-                className="px-4 py-2 rounded-xl text-xs font-semibold bg-emerald-900 dark:bg-emerald-600 text-white"
-              >
-                {t(lang, 'සුරකින්න', 'Save Photo', 'சேமி')}
-              </button>
+          </div>
+
+          <form onSubmit={handleAddSuperAdminSubmit} className="glass-surface rounded-2xl p-5 grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+            <div>
+              <label className="block text-xs font-semibold text-emerald-900/80 dark:text-emerald-200 mb-1">Firebase UID</label>
+              <input
+                type="text"
+                required
+                value={saUid}
+                onChange={(e) => setSaUid(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-emerald-900/15 dark:border-emerald-400/20 bg-white dark:bg-emerald-950/80 text-xs font-mono-tabular"
+              />
             </div>
+            <div>
+              <label className="block text-xs font-semibold text-emerald-900/80 dark:text-emerald-200 mb-1">Google Email</label>
+              <input
+                type="email"
+                required
+                value={saEmail}
+                onChange={(e) => setSaEmail(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-emerald-900/15 dark:border-emerald-400/20 bg-white dark:bg-emerald-950/80 text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-emerald-900/80 dark:text-emerald-200 mb-1">Display Name</label>
+              <input
+                type="text"
+                value={saName}
+                onChange={(e) => setSaName(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-emerald-900/15 dark:border-emerald-400/20 bg-white dark:bg-emerald-950/80 text-xs"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={addingSa}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-amber-700 text-white text-xs font-semibold hover:bg-amber-800"
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              <span>Add Super Admin</span>
+            </button>
+          </form>
+
+          <div className="glass-surface rounded-2xl divide-y divide-emerald-900/10 dark:divide-emerald-400/15">
+            {superAdmins.map((sa) => (
+              <div key={sa.uid} className="p-4 flex items-center justify-between gap-4 text-xs">
+                <div className="flex items-center gap-3">
+                  <Mail className="w-4 h-4 text-amber-700 dark:text-amber-300" />
+                  <div>
+                    <p className="font-bold text-emerald-950 dark:text-emerald-50">{sa.displayName}</p>
+                    <p className="text-emerald-900/70 dark:text-emerald-200/75">
+                      {sa.email} · {sa.uid}
+                    </p>
+                  </div>
+                </div>
+                {sa.uid !== currentUserUid && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setConfirmState({
+                        title: 'Remove Super Admin?',
+                        message: `${sa.displayName} (${sa.email})`,
+                        onConfirm: () => onRemoveSuperAdmin(sa),
+                      })
+                    }
+                    className="p-2 rounded-xl text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/60"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+            ))}
           </div>
         </div>
       )}
 
       <ConfirmDialog
-        open={Boolean(confirmDeleteStaff)}
+        open={Boolean(confirmState)}
         lang={lang}
-        title="Remove Staff Profile?"
-        description={
-          confirmDeleteStaff
-            ? `Remove ${confirmDeleteStaff.displayName} (${confirmDeleteStaff.email}) from the Social Services staff roster?`
-            : ''
-        }
-        confirmLabel="Remove Staff"
-        variant="danger"
-        onCancel={() => setConfirmDeleteStaff(null)}
+        title={confirmState?.title || ''}
+        description={confirmState?.message || ''}
+        confirmLabel={confirmState?.confirmLabel || t(lang, 'ඉවත් කරන්න', 'Remove', 'நீக்கு')}
+        cancelLabel={t(lang, 'අවලංගු කරන්න', 'Cancel', 'ரத்து செய்')}
+        variant={confirmState?.variant === 'warning' ? 'primary' : 'danger'}
+        loading={deleting}
+        onCancel={() => setConfirmState(null)}
         onConfirm={async () => {
-          if (confirmDeleteStaff) {
-            await onDeleteStaff(confirmDeleteStaff);
-            setConfirmDeleteStaff(null);
-          }
-        }}
-      />
-
-      <ConfirmDialog
-        open={Boolean(confirmRemoveSa)}
-        lang={lang}
-        title="Revoke Hidden Super Admin?"
-        description={
-          confirmRemoveSa
-            ? `Revoke Super Admin access for ${confirmRemoveSa.displayName} (${confirmRemoveSa.email})?`
-            : ''
-        }
-        confirmLabel="Revoke Access"
-        variant="danger"
-        onCancel={() => setConfirmRemoveSa(null)}
-        onConfirm={async () => {
-          if (confirmRemoveSa) {
-            await onRemoveSuperAdmin(confirmRemoveSa);
-            setConfirmRemoveSa(null);
+          if (!confirmState) return;
+          setDeleting(true);
+          try {
+            await confirmState.onConfirm();
+            setConfirmState(null);
+          } finally {
+            setDeleting(false);
           }
         }}
       />

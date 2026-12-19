@@ -13,11 +13,13 @@ import {
 import {
   AppLanguage,
   Beneficiary,
+  BranchId,
   DivisionProgramModule,
   DivisionProgramStatus,
   SectionId,
   SheetColumnMapping,
   SystemSetting,
+  WorkspaceSectionId,
 } from '../types';
 import {
   BeneficiaryInput,
@@ -43,7 +45,9 @@ import {
 import {
   DEFAULT_SHEET_OWNER_EMAIL,
   DIVISION_PROGRAM_CATALOG,
-  SERVICE_SECTIONS_12,
+  DS_BRANCHES_8,
+  isBranchId,
+  SERVICE_SECTIONS_16,
 } from '../utils/sriLankaUtils';
 import { t } from '../utils/i18n';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -51,6 +55,7 @@ import { ConfirmDialog } from './ConfirmDialog';
 interface SheetsAndServerlessHubProps {
   beneficiaries: Beneficiary[];
   allSheetSettings: Record<string, SystemSetting>;
+  assignedBranches: BranchId[];
   assignedSections: SectionId[];
   isExecutiveOversight: boolean;
   lang: AppLanguage;
@@ -265,6 +270,7 @@ const cellText = (v: unknown): string => (v === undefined || v === null ? '' : S
 export const SheetsAndServerlessHub: React.FC<SheetsAndServerlessHubProps> = ({
   beneficiaries,
   allSheetSettings,
+  assignedBranches,
   assignedSections,
   isExecutiveOversight,
   lang,
@@ -275,11 +281,11 @@ export const SheetsAndServerlessHub: React.FC<SheetsAndServerlessHubProps> = ({
   onImportSectionPrograms,
   onImportSectionOrgs,
 }) => {
-  // Available Sheet Config Targets: Primary (01/02) + Sections 03-12
+  // Available Sheet Config Targets: Primary (14/15 66-GN Registry) + 8 Core DS Branches + 16 Social Services Sections
   const sectionTargets = useMemo(() => {
     const items: {
       docId: string;
-      sectionKey: '01_02' | SectionId;
+      sectionKey: '01_02' | WorkspaceSectionId;
       labelSi: string;
       labelEn: string;
       labelTa: string;
@@ -288,27 +294,42 @@ export const SheetsAndServerlessHub: React.FC<SheetsAndServerlessHubProps> = ({
       {
         docId: 'sheet_config',
         sectionKey: '01_02',
-        labelSi: '01 & 02. ආබාධිත හා වැඩිහිටි ලේඛනය (වසම් ටැබ් 66)',
-        labelEn: '01 & 02. Disability & Elderly Registry (66 GN Tabs)',
-        labelTa: '01 & 02. மாற்றுத்திறன் & முதியோர் பதிவு (66 பிரிவுகள்)',
+        labelSi: '14 & 15. ආබාධිත හා වැඩිහිටි ලේඛනය (වසම් ටැබ් 66)',
+        labelEn: '14 & 15. Disability & Elderly Registry (66 GN Tabs)',
+        labelTa: '14 & 15. மாற்றுத்திறன் & முதியோர் பதிவு (66 பிரிவுகள்)',
       },
-      ...SERVICE_SECTIONS_12.filter((s) => Number(s.id) >= 3).map((s) => ({
+      ...DS_BRANCHES_8.map((b) => ({
+        docId: `section_${b.id}`,
+        sectionKey: b.id as BranchId,
+        labelSi: `අංශය ${b.labelSi}`,
+        labelEn: `Branch ${b.labelEn}`,
+        labelTa: `பிரிவு ${b.labelTa}`,
+      })),
+      ...SERVICE_SECTIONS_16.map((s) => ({
         docId: `section_${s.id}`,
-        sectionKey: s.id,
+        sectionKey: s.id as SectionId,
         labelSi: s.labelSi,
         labelEn: s.labelEn,
         labelTa: s.labelTa,
-        programModule: s.programModule,
+        programModule: (s.id === '08'
+          ? 'vocational_livelihood'
+          : s.id === '16'
+          ? 'field_inspection'
+          : 'medical_destitute') as DivisionProgramModule,
       })),
     ];
 
     if (isExecutiveOversight) return items;
-    const allowed = new Set<SectionId>(assignedSections);
+    const allowedSec = new Set<SectionId>(assignedSections);
+    const allowedBr = new Set<BranchId>(assignedBranches);
     return items.filter((item) => {
-      if (item.sectionKey === '01_02') return allowed.has('01') || allowed.has('02');
-      return allowed.has(item.sectionKey);
+      if (item.sectionKey === '01_02') {
+        return allowedSec.has('14') || allowedSec.has('15') || allowedSec.has('01') || allowedSec.has('02');
+      }
+      if (isBranchId(item.sectionKey)) return allowedBr.has(item.sectionKey);
+      return allowedSec.has(item.sectionKey);
     });
-  }, [isExecutiveOversight, assignedSections]);
+  }, [isExecutiveOversight, assignedBranches, assignedSections]);
 
   const [selectedDocId, setSelectedDocId] = useState<string>(
     () => sectionTargets[0]?.docId || 'sheet_config'
@@ -774,29 +795,29 @@ export const SheetsAndServerlessHub: React.FC<SheetsAndServerlessHubProps> = ({
       <section className="glass-surface rounded-2xl p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h3 className="text-base font-bold text-emerald-950 dark:text-emerald-50 flex items-center gap-2">
-              <FileSpreadsheet className="w-5 h-5 text-emerald-700 dark:text-emerald-300" />
+            <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <FileSpreadsheet className="w-5 h-5 text-cyan-600 dark:text-cyan-300" />
               <span>
                 {t(
                   lang,
-                  'අංශ 12 සඳහා Google Sheets සම්බන්ධතා (matarasocialservice@gmail.com)',
-                  '12-Section Google Sheets Hub (matarasocialservice@gmail.com)',
-                  '12 பிரிவுகளுக்கான Google Sheets இணைப்பு'
+                  'අංශ 08 සහ සමාජ සේවා කොටස් 16 සඳහා Google Sheets සම්බන්ධතා (matarasocialservice@gmail.com)',
+                  '8-Branch & 16-Section Google Sheets Hub (matarasocialservice@gmail.com)',
+                  '8 பிரிவுகள் மற்றும் 16 சமூக சேவைப் பிரிவுகளுக்கான Google Sheets இணைப்பு'
                 )}
               </span>
             </h3>
-            <p className="text-xs text-emerald-900/70 dark:text-emerald-200/75 mt-0.5">
+            <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
               {t(
                 lang,
-                'ප්‍රධාන වසම් 66 ලේඛනය (01 & 02) මෙන්ම අනෙකුත් අංශ (03–12) සඳහා වෙනම Google Sheet ගොනු සම්බන්ධ කරන්න.',
-                'Manage the primary 66-GN-tab spreadsheet (01 & 02) and connect separate Google Sheets for Sections 03–12.',
-                'முதன்மை 66 பிரிவுகள் Sheet மற்றும் பிரிவு 03–12 க்கான தனித்தனி Sheets ஐ இணைக்கவும்.'
+                'ප්‍රධාන වසම් 66 ලේඛනය (14 & 15) මෙන්ම අංශ 01–08 සහ සමාජ සේවා විෂය කොටස් 01–16 සඳහා වෙනම Google Sheet ගොනු සම්බන්ධ කරන්න.',
+                'Manage the primary 66-GN-tab spreadsheet (14 & 15) and connect separate Google Sheets for all 8 DS Branches and 16 Social Services Sections.',
+                'முதன்மை 66 பிரிவுகள் Sheet மற்றும் அனைத்து 8 பிரிவுகள், 16 சமூக சேவைப் பிரிவுகளுக்கான Sheets ஐ இணைக்கவும்.'
               )}
             </p>
           </div>
 
-          <div className="text-xs text-emerald-900/75 dark:text-emerald-200/80 font-mono-tabular">
-            {Object.keys(allSheetSettings).length} / 11{' '}
+          <div className="text-xs text-slate-700 dark:text-slate-200 font-mono-tabular">
+            {Object.keys(allSheetSettings).length} / 25{' '}
             {t(lang, 'Sheets සම්බන්ධිතයි', 'Linked Configs', 'இணைக்கப்பட்டது')}
           </div>
         </div>

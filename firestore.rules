@@ -19,17 +19,25 @@ service cloud.firestore {
       return resource.data;
     }
 
-    function isSignedIn() {
+    function isGoogleVerifiedUser() {
       return request.auth != null && request.auth.token.email_verified == true;
     }
 
+    // Active staff provisioned by System Admin via NIC+Password or Email/Google
+    function isSignedIn() {
+      return request.auth != null && (
+        request.auth.token.email_verified == true ||
+        request.auth.token.firebase.sign_in_provider == 'password'
+      );
+    }
+
     function isBootstrapSuperAdmin() {
-      return isSignedIn() && request.auth.token.email == 'yureship@gmail.com';
+      return isGoogleVerifiedUser() && request.auth.token.email == 'yureship@gmail.com';
     }
 
     function isSuperAdmin() {
       return isBootstrapSuperAdmin() ||
-        (isSignedIn() && exists(/databases/$(database)/documents/super_admins/$(request.auth.uid)));
+        (isGoogleVerifiedUser() && exists(/databases/$(database)/documents/super_admins/$(request.auth.uid)));
     }
 
     function hasStaffProfile() {
@@ -46,6 +54,12 @@ service cloud.firestore {
 
     function isSystemAdmin() {
       return isActiveStaff() && staffDoc().role == 'system_admin';
+    }
+
+    function isExecutiveStaff() {
+      return isActiveStaff() && staffDoc().role in [
+        'divisional_secretary', 'assistant_ds', 'administrative_officer', 'system_admin'
+      ];
     }
 
     function canCreateBeneficiary() {
@@ -73,6 +87,19 @@ service cloud.firestore {
         (isActiveStaff() && staffDoc().canSyncSheets == true);
     }
 
+    function canWriteGovernanceModule(moduleId) {
+      return isSuperAdmin() || isExecutiveStaff() || (
+        isActiveStaff() && (
+          (moduleId == 'resource_profile' && staffDoc().get('canEditResourceProfile', false) == true) ||
+          (moduleId in ['hr_plan_cadre', 'hr_plan_3d_gap', 'hr_plan_priority'] &&
+            (staffDoc().role == 'section_head' || staffDoc().get('canEditHrPlan', false) == true)) ||
+          (moduleId in ['post_mail', 'inventory', 'maintenance'] &&
+            (staffDoc().get('canManageOfficeOps', false) == true || staffDoc().role in ['section_head', 'records_officer'])) ||
+          (moduleId in ['action_plan', 'strategic_plan', 'activity_plan', 'procurement_plan'])
+        )
+      );
+    }
+
     // --- Entity Validation Blueprints ---
     function isValidSuperAdmin(data) {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'addedBy', 'createdAt']) &&
@@ -91,20 +118,50 @@ service cloud.firestore {
           'canManageWelfare', 'canSyncSheets', 'canExportData', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'uid', 'email', 'displayName', 'designation', 'photoURL', 'role', 'assignedSections', 'status',
+          'uid', 'email', 'nic', 'authType', 'displayName', 'designation', 'staffDivision', 'photoURL',
+          'role', 'assignedBranches', 'assignedSections', 'assignedSubSections', 'customOfficerSubjects',
+          'adminReportChapters', 'status',
           'canCreateBeneficiary', 'canEditBeneficiary', 'canDeleteBeneficiary',
-          'canManageWelfare', 'canSyncSheets', 'canExportData', 'createdAt', 'updatedAt'
+          'canManageWelfare', 'canSyncSheets', 'canExportData',
+          'canEditResourceProfile', 'canCompileAdminReport', 'canEditHrPlan', 'canManageOfficeOps',
+          'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.uid) &&
         data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        (!('nic' in data) || (data.nic is string && data.nic.size() <= 20)) &&
+        (!('authType' in data) || (data.authType in ['google', 'email', 'nic_password'])) &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 150 &&
         data.designation is string && data.designation.size() >= 1 && data.designation.size() <= 120 &&
-        (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500)) &&
-        data.role in ['officer', 'subject_officer', 'section_head', 'divisional_secretary', 'assistant_ds', 'system_admin'] &&
+        (!('staffDivision' in data) || (data.staffDivision is string && data.staffDivision.size() <= 120)) &&
+        (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 15000)) &&
+        data.role in [
+          'officer', 'subject_officer', 'records_officer', 'section_head',
+          'administrative_officer', 'divisional_secretary', 'assistant_ds', 'system_admin'
+        ] &&
+        (!('assignedBranches' in data) || (
+          data.assignedBranches is list &&
+          data.assignedBranches.size() <= 8 &&
+          (data.assignedBranches.size() == 0 || (data.assignedBranches[0] is string && data.assignedBranches[0].matches('^B0[1-8]$')))
+        )) &&
         (!('assignedSections' in data) || (
           data.assignedSections is list &&
-          data.assignedSections.size() <= 12 &&
+          data.assignedSections.size() <= 16 &&
           (data.assignedSections.size() == 0 || (data.assignedSections[0] is string && data.assignedSections[0].size() <= 10))
+        )) &&
+        (!('assignedSubSections' in data) || (
+          data.assignedSubSections is list &&
+          data.assignedSubSections.size() <= 80 &&
+          (data.assignedSubSections.size() == 0 || (data.assignedSubSections[0] is string && data.assignedSubSections[0].size() <= 40))
+        )) &&
+        (!('customOfficerSubjects' in data) || (
+          data.customOfficerSubjects is list &&
+          data.customOfficerSubjects.size() <= 25 &&
+          (data.customOfficerSubjects.size() == 0 || (data.customOfficerSubjects[0] is string && data.customOfficerSubjects[0].size() <= 120))
+        )) &&
+        (!('adminReportChapters' in data) || (
+          data.adminReportChapters is list &&
+          data.adminReportChapters.size() <= 16 &&
+          (data.adminReportChapters.size() == 0 || (data.adminReportChapters[0] is string && data.adminReportChapters[0].size() <= 8))
         )) &&
         data.status in ['pending', 'active', 'suspended'] &&
         data.canCreateBeneficiary is bool &&
@@ -113,6 +170,10 @@ service cloud.firestore {
         data.canManageWelfare is bool &&
         data.canSyncSheets is bool &&
         data.canExportData is bool &&
+        (!('canEditResourceProfile' in data) || data.canEditResourceProfile is bool) &&
+        (!('canCompileAdminReport' in data) || data.canCompileAdminReport is bool) &&
+        (!('canEditHrPlan' in data) || data.canEditHrPlan is bool) &&
+        (!('canManageOfficeOps' in data) || data.canManageOfficeOps is bool) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -243,6 +304,94 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidSectionSchema(data) {
+      return data.keys().hasAll([
+          'sectionId', 'subSectionId', 'columns', 'updatedByUid', 'updatedByName', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'sectionId', 'subSectionId', 'subSectionTitle', 'sourceFileName', 'isCustomSubSection',
+          'createdByUid', 'columns', 'updatedByUid', 'updatedByName', 'updatedAt'
+        ]) &&
+        data.sectionId is string && data.sectionId.size() >= 2 && data.sectionId.size() <= 8 &&
+        data.subSectionId is string && data.subSectionId.size() >= 1 && data.subSectionId.size() <= 40 &&
+        (!('subSectionTitle' in data) || (data.subSectionTitle is string && data.subSectionTitle.size() <= 140)) &&
+        (!('sourceFileName' in data) || (data.sourceFileName is string && data.sourceFileName.size() <= 160)) &&
+        (!('isCustomSubSection' in data) || data.isCustomSubSection is bool) &&
+        (!('createdByUid' in data) || (data.createdByUid is string && data.createdByUid.size() <= 128)) &&
+        data.columns is list &&
+        data.columns.size() <= 40 &&
+        (data.columns.size() == 0 || data.columns[0] is map) &&
+        isValidId(data.updatedByUid) &&
+        data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 150 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSubjectRecord(data) {
+      return data.keys().hasAll([
+          'sectionId', 'subSectionId', 'referenceNo', 'titleOrName', 'nicOrRegNo',
+          'gnDivision', 'recordDate', 'recordYear', 'recordMonth', 'numericValue',
+          'status', 'remarks', 'dynamicFields', 'submittedByUid', 'submittedByName',
+          'updatedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'sectionId', 'subSectionId', 'referenceNo', 'titleOrName', 'nicOrRegNo',
+          'gnDivision', 'recordDate', 'recordYear', 'recordMonth', 'numericValue',
+          'status', 'remarks', 'dynamicFields', 'submittedByUid', 'submittedByName',
+          'submittedByDesignation', 'updatedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.sectionId is string && data.sectionId.size() >= 2 && data.sectionId.size() <= 8 &&
+        data.subSectionId is string && data.subSectionId.size() >= 1 && data.subSectionId.size() <= 40 &&
+        data.referenceNo is string && data.referenceNo.size() >= 1 && data.referenceNo.size() <= 80 &&
+        data.titleOrName is string && data.titleOrName.size() >= 1 && data.titleOrName.size() <= 200 &&
+        data.nicOrRegNo is string && data.nicOrRegNo.size() <= 40 &&
+        data.gnDivision is string && data.gnDivision.size() <= 100 &&
+        data.recordDate is string && data.recordDate.size() >= 4 && data.recordDate.size() <= 20 &&
+        data.recordYear is string && data.recordYear.size() <= 8 &&
+        data.recordMonth is string && data.recordMonth.size() <= 8 &&
+        (data.numericValue is int || data.numericValue is float) && data.numericValue >= 0 &&
+        data.status in ['pending', 'in_progress', 'approved', 'completed', 'rejected'] &&
+        data.remarks is string && data.remarks.size() <= 600 &&
+        data.dynamicFields is map && data.dynamicFields.keys().size() <= 40 &&
+        isValidId(data.submittedByUid) &&
+        data.submittedByName is string && data.submittedByName.size() >= 1 && data.submittedByName.size() <= 150 &&
+        (!('submittedByDesignation' in data) || (data.submittedByDesignation is string && data.submittedByDesignation.size() <= 120)) &&
+        isValidId(data.updatedByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOfficerProgress(data) {
+      return data.keys().hasAll([
+          'officerUid', 'officerName', 'officerDesignation', 'officerRole',
+          'sectionId', 'subSectionId', 'periodYear', 'periodMonth',
+          'taskTitle', 'targetCount', 'completedCount', 'progressPercent',
+          'status', 'remarks', 'recordDate', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'officerUid', 'officerName', 'officerDesignation', 'officerRole',
+          'sectionId', 'subSectionId', 'periodYear', 'periodMonth',
+          'taskTitle', 'targetCount', 'completedCount', 'progressPercent',
+          'status', 'remarks', 'recordDate', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.officerUid) &&
+        data.officerName is string && data.officerName.size() >= 1 && data.officerName.size() <= 150 &&
+        data.officerDesignation is string && data.officerDesignation.size() >= 1 && data.officerDesignation.size() <= 120 &&
+        data.officerRole is string && data.officerRole.size() >= 1 && data.officerRole.size() <= 40 &&
+        data.sectionId is string && data.sectionId.size() >= 2 && data.sectionId.size() <= 8 &&
+        data.subSectionId is string && data.subSectionId.size() >= 1 && data.subSectionId.size() <= 40 &&
+        data.periodYear is string && data.periodYear.size() >= 4 && data.periodYear.size() <= 8 &&
+        data.periodMonth is string && data.periodMonth.size() >= 1 && data.periodMonth.size() <= 8 &&
+        data.taskTitle is string && data.taskTitle.size() >= 1 && data.taskTitle.size() <= 200 &&
+        (data.targetCount is int || data.targetCount is float) && data.targetCount >= 0 &&
+        (data.completedCount is int || data.completedCount is float) && data.completedCount >= 0 &&
+        (data.progressPercent is int || data.progressPercent is float) && data.progressPercent >= 0 && data.progressPercent <= 100 &&
+        data.status in ['not_started', 'in_progress', 'completed', 'delayed'] &&
+        data.remarks is string && data.remarks.size() <= 500 &&
+        data.recordDate is string && data.recordDate.size() >= 4 && data.recordDate.size() <= 20 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidAuditLog(data) {
       return data.keys().hasAll([
           'actorUid', 'actorEmail', 'actorName', 'actorRole', 'actorTier',
@@ -256,8 +405,8 @@ service cloud.firestore {
         data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 200 &&
         data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 150 &&
         data.actorRole in [
-          'officer', 'subject_officer', 'section_head',
-          'divisional_secretary', 'assistant_ds', 'system_admin', 'super_admin'
+          'officer', 'subject_officer', 'records_officer', 'section_head',
+          'administrative_officer', 'divisional_secretary', 'assistant_ds', 'system_admin', 'super_admin'
         ] &&
         data.actorTier in ['staff', 'super_admin'] &&
         data.action is string && data.action.size() >= 1 && data.action.size() <= 120 &&
@@ -290,7 +439,84 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
-    // --- Collection 1: Hidden Super Admins (Strictly invisible to Officers & System Admins) ---
+    function isValidExternalAppsSetting(data) {
+      return data.keys().hasAll([
+          'leaveAppUrl', 'leaveAppLabel', 'personalFilesAppUrl', 'personalFilesAppLabel',
+          'updatedByUid', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'leaveAppUrl', 'leaveAppLabel', 'personalFilesAppUrl', 'personalFilesAppLabel',
+          'updatedByUid', 'updatedAt'
+        ]) &&
+        data.leaveAppUrl is string && data.leaveAppUrl.size() <= 500 &&
+        (data.leaveAppUrl.size() == 0 || data.leaveAppUrl.matches('^https://.*')) &&
+        data.leaveAppLabel is string && data.leaveAppLabel.size() <= 120 &&
+        data.personalFilesAppUrl is string && data.personalFilesAppUrl.size() <= 500 &&
+        (data.personalFilesAppUrl.size() == 0 || data.personalFilesAppUrl.matches('^https://.*')) &&
+        data.personalFilesAppLabel is string && data.personalFilesAppLabel.size() <= 120 &&
+        isValidId(data.updatedByUid) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidGovernancePlan(data) {
+      return data.keys().hasAll([
+          'moduleId', 'planYear', 'divisionName', 'titleOrItem', 'fields',
+          'status', 'submittedByUid', 'submittedByName', 'updatedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'moduleId', 'subCategory', 'planYear', 'divisionName', 'titleOrItem', 'fields',
+          'status', 'submittedByUid', 'submittedByName', 'submittedByDesignation',
+          'updatedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.moduleId in [
+          'resource_profile', 'hr_plan_cadre', 'hr_plan_3d_gap', 'hr_plan_priority',
+          'action_plan', 'strategic_plan', 'activity_plan', 'procurement_plan',
+          'post_mail', 'inventory', 'maintenance'
+        ] &&
+        (!('subCategory' in data) || (data.subCategory is string && data.subCategory.size() <= 48)) &&
+        data.planYear is string && data.planYear.size() >= 1 && data.planYear.size() <= 16 &&
+        data.divisionName is string && data.divisionName.size() >= 1 && data.divisionName.size() <= 120 &&
+        data.titleOrItem is string && data.titleOrItem.size() >= 1 && data.titleOrItem.size() <= 200 &&
+        data.fields is map && data.fields.keys().size() <= 40 &&
+        data.status in ['draft', 'submitted', 'approved', 'final'] &&
+        isValidId(data.submittedByUid) &&
+        data.submittedByName is string && data.submittedByName.size() >= 1 && data.submittedByName.size() <= 150 &&
+        (!('submittedByDesignation' in data) || (data.submittedByDesignation is string && data.submittedByDesignation.size() <= 120)) &&
+        isValidId(data.updatedByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminReportChapter(data) {
+      return data.keys().hasAll([
+          'reportYear', 'chapterNo', 'chapterTitle', 'divisionName', 'narrativeText',
+          'columns', 'rows', 'status', 'updatedByUid', 'updatedByName', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'reportYear', 'chapterNo', 'chapterTitle', 'divisionName', 'narrativeText',
+          'columns', 'rows', 'status', 'assignedUid', 'assignedName',
+          'updatedByUid', 'updatedByName', 'updatedByDesignation', 'finalApprovedBy', 'updatedAt'
+        ]) &&
+        data.reportYear is string && data.reportYear.size() >= 4 && data.reportYear.size() <= 8 &&
+        data.chapterNo is string && data.chapterNo.size() >= 1 && data.chapterNo.size() <= 8 &&
+        data.chapterTitle is string && data.chapterTitle.size() >= 1 && data.chapterTitle.size() <= 180 &&
+        data.divisionName is string && data.divisionName.size() >= 1 && data.divisionName.size() <= 120 &&
+        data.narrativeText is string && data.narrativeText.size() <= 12000 &&
+        data.columns is list && data.columns.size() <= 40 &&
+        (data.columns.size() == 0 || data.columns[0] is map) &&
+        data.rows is list && data.rows.size() <= 120 &&
+        (data.rows.size() == 0 || data.rows[0] is map) &&
+        data.status in ['draft', 'submitted', 'compiled', 'final'] &&
+        (!('assignedUid' in data) || (data.assignedUid is string && data.assignedUid.size() <= 128)) &&
+        (!('assignedName' in data) || (data.assignedName is string && data.assignedName.size() <= 150)) &&
+        isValidId(data.updatedByUid) &&
+        data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 150 &&
+        (!('updatedByDesignation' in data) || (data.updatedByDesignation is string && data.updatedByDesignation.size() <= 120)) &&
+        (!('finalApprovedBy' in data) || (data.finalApprovedBy is string && data.finalApprovedBy.size() <= 150)) &&
+        data.updatedAt is timestamp;
+    }
+
+    // --- Collection 1: Hidden Super Admins ---
     match /super_admins/{uid} {
       allow get: if isValidId(uid) && isSuperAdmin();
       allow list: if isSuperAdmin();
@@ -304,29 +530,37 @@ service cloud.firestore {
       allow delete: if isValidId(uid) && isSuperAdmin() && uid != request.auth.uid;
     }
 
-    // --- Collection 2: Visible Staff Roster (Officers, Section Heads, DS, ADS, System Admins) ---
+    // --- Collection 2: Visible Staff Roster ---
     match /staff/{uid} {
       allow get: if isValidId(uid) && isSignedIn() &&
         (request.auth.uid == uid || isActiveStaff() || isSuperAdmin());
       allow list: if isActiveStaff() || isSuperAdmin();
 
-      // Self-registration creates strictly a pending subject officer with zero permissions
+      // Self-registration requires verified Google email and starts strictly as pending with zero permissions
       allow create: if isValidId(uid) && isSignedIn() && isValidStaffMember(incoming()) &&
         incoming().uid == uid &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time && (
           (
+            isGoogleVerifiedUser() &&
             request.auth.uid == uid &&
             incoming().email == request.auth.token.email &&
-            incoming().role in ['officer', 'subject_officer'] &&
+            incoming().role in ['officer', 'subject_officer', 'records_officer'] &&
             incoming().status == 'pending' &&
+            (!('assignedBranches' in incoming()) || incoming().assignedBranches.size() == 0) &&
             (!('assignedSections' in incoming()) || incoming().assignedSections.size() == 0) &&
+            (!('assignedSubSections' in incoming()) || incoming().assignedSubSections.size() == 0) &&
+            (!('customOfficerSubjects' in incoming()) || incoming().customOfficerSubjects.size() == 0) &&
             incoming().canCreateBeneficiary == false &&
             incoming().canEditBeneficiary == false &&
             incoming().canDeleteBeneficiary == false &&
             incoming().canManageWelfare == false &&
             incoming().canSyncSheets == false &&
-            incoming().canExportData == false
+            incoming().canExportData == false &&
+            (!('canEditResourceProfile' in incoming()) || incoming().canEditResourceProfile == false) &&
+            (!('canCompileAdminReport' in incoming()) || incoming().canCompileAdminReport == false) &&
+            (!('canEditHrPlan' in incoming()) || incoming().canEditHrPlan == false) &&
+            (!('canManageOfficeOps' in incoming()) || incoming().canManageOfficeOps == false)
           ) ||
           isSystemAdmin() ||
           isSuperAdmin()
@@ -340,15 +574,19 @@ service cloud.firestore {
           (
             (isSystemAdmin() || isSuperAdmin()) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'displayName', 'designation', 'photoURL', 'role', 'assignedSections', 'status',
+              'displayName', 'designation', 'staffDivision', 'nic', 'authType', 'photoURL',
+              'role', 'assignedBranches', 'assignedSections', 'assignedSubSections', 'customOfficerSubjects',
+              'adminReportChapters', 'status',
               'canCreateBeneficiary', 'canEditBeneficiary', 'canDeleteBeneficiary',
-              'canManageWelfare', 'canSyncSheets', 'canExportData', 'updatedAt'
+              'canManageWelfare', 'canSyncSheets', 'canExportData',
+              'canEditResourceProfile', 'canCompileAdminReport', 'canEditHrPlan', 'canManageOfficeOps',
+              'updatedAt'
             ])
           ) ||
           (
             request.auth.uid == uid &&
             isActiveStaff() &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['photoURL', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'designation', 'photoURL', 'updatedAt'])
           )
         );
 
@@ -417,7 +655,7 @@ service cloud.firestore {
       allow delete: if isValidId(activityId) && canDeleteRecords();
     }
 
-    // --- Collection 5: Voluntary Organizations / NGOs (Act No. 31 of 1980) ---
+    // --- Collection 5: Voluntary Organizations / NGOs ---
     match /voluntary_orgs/{orgId} {
       allow get: if isValidId(orgId) && (isSuperAdmin() || isActiveStaff());
       allow list: if isSuperAdmin() || isActiveStaff();
@@ -472,7 +710,90 @@ service cloud.firestore {
       allow delete: if isValidId(recordId) && canDeleteRecords();
     }
 
-    // --- Collection 7: Audit Logs (Isolated by actorTier for Hidden Super Admin) ---
+    // --- Collection 7: Section & Sub-Section Excel Field Schemas ---
+    match /section_schemas/{schemaId} {
+      allow get: if isValidId(schemaId) && (isSuperAdmin() || isActiveStaff());
+      allow list: if isSuperAdmin() || isActiveStaff();
+
+      allow create, update: if isValidId(schemaId) &&
+        isValidSectionSchema(incoming()) &&
+        (isSuperAdmin() || isActiveStaff()) &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time;
+
+      allow delete: if isValidId(schemaId) && (
+        isSystemAdmin() ||
+        isSuperAdmin() ||
+        (isActiveStaff() && existing().isCustomSubSection == true && existing().createdByUid == request.auth.uid)
+      );
+    }
+
+    // --- Collection 8: Unified Subject Section & Sub-Section Records ---
+    match /subject_records/{recordId} {
+      allow get: if isValidId(recordId) && (isSuperAdmin() || isActiveStaff());
+      allow list: if isSuperAdmin() || isActiveStaff();
+
+      allow create: if isValidId(recordId) &&
+        isValidSubjectRecord(incoming()) &&
+        (canCreateBeneficiary() || canManageWelfare()) &&
+        incoming().submittedByUid == request.auth.uid &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(recordId) &&
+        isValidSubjectRecord(incoming()) &&
+        (canEditBeneficiary() || canManageWelfare() || (isActiveStaff() && existing().submittedByUid == request.auth.uid)) &&
+        incoming().submittedByUid == existing().submittedByUid &&
+        incoming().submittedByName == existing().submittedByName &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'sectionId', 'subSectionId', 'referenceNo', 'titleOrName', 'nicOrRegNo',
+          'gnDivision', 'recordDate', 'recordYear', 'recordMonth', 'numericValue',
+          'status', 'remarks', 'dynamicFields', 'submittedByDesignation', 'updatedByUid', 'updatedAt'
+        ]);
+
+      allow delete: if isValidId(recordId) && (
+        canDeleteRecords() ||
+        (isActiveStaff() && existing().submittedByUid == request.auth.uid)
+      );
+    }
+
+    // --- Collection 9: Individual Officer Performance & Progress ---
+    match /officer_progress/{progressId} {
+      allow get: if isValidId(progressId) && (isSuperAdmin() || isActiveStaff());
+      allow list: if isSuperAdmin() || isActiveStaff();
+
+      allow create: if isValidId(progressId) &&
+        isValidOfficerProgress(incoming()) &&
+        isActiveStaff() &&
+        incoming().officerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(progressId) &&
+        isValidOfficerProgress(incoming()) &&
+        ((isActiveStaff() && existing().officerUid == request.auth.uid) || isSystemAdmin() || isSuperAdmin()) &&
+        incoming().officerUid == existing().officerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'officerName', 'officerDesignation', 'officerRole', 'sectionId', 'subSectionId',
+          'periodYear', 'periodMonth', 'taskTitle', 'targetCount', 'completedCount',
+          'progressPercent', 'status', 'remarks', 'recordDate', 'updatedAt'
+        ]);
+
+      allow delete: if isValidId(progressId) && (
+        (isActiveStaff() && existing().officerUid == request.auth.uid) ||
+        canDeleteRecords() ||
+        isSystemAdmin() ||
+        isSuperAdmin()
+      );
+    }
+
+    // --- Collection 10: Audit Logs ---
     match /audit_logs/{logId} {
       allow get: if isValidId(logId) &&
         (isSuperAdmin() || (isSystemAdmin() && existing().actorTier == 'staff'));
@@ -486,26 +807,102 @@ service cloud.firestore {
           (
             isActiveStaff() &&
             incoming().actorTier == 'staff' &&
-            incoming().actorRole in ['officer', 'subject_officer', 'section_head', 'divisional_secretary', 'assistant_ds', 'system_admin']
+            incoming().actorRole in [
+              'officer', 'subject_officer', 'records_officer', 'section_head',
+              'administrative_officer', 'divisional_secretary', 'assistant_ds', 'system_admin'
+            ]
           )
         );
 
       allow update, delete: if false;
     }
 
-    // --- Collection 8: Shared System Settings (Primary + Per-Section Google Sheets) ---
+    // --- Collection 11: Shared System Settings (Primary + Per-Section 01..16 + Branches B01..B08 Google Sheets) ---
     match /system_settings/{settingId} {
       allow get: if isValidId(settingId) && (isSuperAdmin() || isActiveStaff());
       allow list: if isSuperAdmin() || isActiveStaff();
 
-      allow create, update: if isValidId(settingId) &&
-        settingId.matches('^(sheet_config|section_(0[1-9]|1[0-2]))$') &&
-        isValidSystemSetting(incoming()) &&
-        canSyncSheets() &&
-        incoming().updatedByUid == request.auth.uid &&
-        incoming().updatedAt == request.time;
+      allow create, update: if isValidId(settingId) && (
+        (
+          settingId.matches('^(sheet_config|section_(0[1-9]|1[0-6]|B0[1-8]))$') &&
+          isValidSystemSetting(incoming()) &&
+          canSyncSheets() &&
+          incoming().updatedByUid == request.auth.uid &&
+          incoming().updatedAt == request.time
+        ) ||
+        (
+          settingId == 'external_apps' &&
+          isValidExternalAppsSetting(incoming()) &&
+          (isSystemAdmin() || isSuperAdmin()) &&
+          incoming().updatedByUid == request.auth.uid &&
+          incoming().updatedAt == request.time
+        )
+      );
 
       allow delete: if isValidId(settingId) && isSuperAdmin();
+    }
+
+    // --- Collection 12: Institutional Governance Plans & Office Operations ---
+    match /governance_plans/{planId} {
+      allow get: if isValidId(planId) && (isSuperAdmin() || isActiveStaff());
+      allow list: if isSuperAdmin() || isActiveStaff();
+
+      allow create: if isValidId(planId) &&
+        isValidGovernancePlan(incoming()) &&
+        canWriteGovernanceModule(incoming().moduleId) &&
+        incoming().submittedByUid == request.auth.uid &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(planId) &&
+        isValidGovernancePlan(incoming()) &&
+        (canWriteGovernanceModule(existing().moduleId) || (isActiveStaff() && existing().submittedByUid == request.auth.uid)) &&
+        incoming().moduleId == existing().moduleId &&
+        incoming().submittedByUid == existing().submittedByUid &&
+        incoming().submittedByName == existing().submittedByName &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'subCategory', 'planYear', 'divisionName', 'titleOrItem', 'fields',
+          'status', 'submittedByDesignation', 'updatedByUid', 'updatedAt'
+        ]);
+
+      allow delete: if isValidId(planId) && (
+        isSuperAdmin() ||
+        isExecutiveStaff() ||
+        canDeleteRecords() ||
+        (isActiveStaff() && existing().submittedByUid == request.auth.uid) ||
+        canWriteGovernanceModule(existing().moduleId)
+      );
+    }
+
+    // --- Collection 13: Annual Administration Report Chapters (01..16) ---
+    match /admin_report_chapters/{chapterId} {
+      allow get: if isValidId(chapterId) && (isSuperAdmin() || isActiveStaff());
+      allow list: if isSuperAdmin() || isActiveStaff();
+
+      allow create, update: if isValidId(chapterId) &&
+        isValidAdminReportChapter(incoming()) &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time && (
+          isSuperAdmin() ||
+          isExecutiveStaff() ||
+          (isActiveStaff() && staffDoc().get('canCompileAdminReport', false) == true) ||
+          (
+            isActiveStaff() &&
+            ('adminReportChapters' in staffDoc()) &&
+            (incoming().chapterNo in staffDoc().adminReportChapters) &&
+            incoming().status in ['draft', 'submitted']
+          )
+        );
+
+      allow delete: if isValidId(chapterId) && (
+        isSuperAdmin() ||
+        isExecutiveStaff() ||
+        (isActiveStaff() && staffDoc().get('canCompileAdminReport', false) == true)
+      );
     }
   }
 }

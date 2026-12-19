@@ -20,6 +20,7 @@ import {
 } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { isSyntheticNicEmail, nicToAuthEmail } from '../utils/sriLankaUtils';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -71,12 +72,28 @@ export const signInWithEmail = async (
   }
 };
 
+export const signInWithNic = async (
+  nic: string,
+  password: string
+): Promise<{ user: User }> => {
+  try {
+    isSigningIn = true;
+    const authEmail = nicToAuthEmail(nic);
+    const result = await signInWithEmailAndPassword(auth, authEmail, password);
+    inMemorySheetsToken = null;
+    return { user: result.user };
+  } finally {
+    isSigningIn = false;
+  }
+};
+
 export const sendResetPasswordEmail = async (email: string): Promise<void> => {
   await sendPasswordResetEmail(auth, email.trim());
 };
 
 export const sendVerificationToCurrentUser = async (): Promise<void> => {
   if (!auth.currentUser) throw new Error('No signed-in user.');
+  if (isSyntheticNicEmail(auth.currentUser.email)) return;
   await sendEmailVerification(auth.currentUser);
 };
 
@@ -91,7 +108,7 @@ export const changeCurrentUserPassword = async (
   newPassword: string
 ): Promise<'updated' | 'linked'> => {
   const user = auth.currentUser;
-  if (!user || !user.email) throw new Error('No authenticated user email found.');
+  if (!user || !user.email) throw new Error('No authenticated user account found.');
   const hasPasswordProvider = user.providerData.some((p) => p.providerId === 'password');
 
   if (hasPasswordProvider) {
@@ -104,7 +121,6 @@ export const changeCurrentUserPassword = async (
     return 'updated';
   }
 
-  // Google-authenticated user linking an email/password credential
   try {
     const cred = EmailAuthProvider.credential(user.email, newPassword);
     await linkWithCredential(user, cred);
@@ -122,23 +138,31 @@ export const changeCurrentUserPassword = async (
 };
 
 export const createStaffEmailAccount = async (
-  email: string,
+  emailOrEmpty: string,
   tempPassword: string,
-  displayName: string
-): Promise<{ uid: string; email: string }> => {
+  displayName: string,
+  nic?: string
+): Promise<{ uid: string; email: string; authType: 'nic_password' | 'email' }> => {
   const secondaryName = 'staff-provisioner';
   const secondaryApp =
     getApps().find((a) => a.name === secondaryName) || initializeApp(firebaseConfig, secondaryName);
   const secondaryAuth = getAuth(secondaryApp);
+
+  const useNicAuth = !emailOrEmpty.trim() && Boolean(nic?.trim());
+  const targetAuthEmail = useNicAuth ? nicToAuthEmail(nic!) : emailOrEmpty.trim();
+
   try {
-    const cred = await createUserWithEmailAndPassword(secondaryAuth, email.trim(), tempPassword);
+    const cred = await createUserWithEmailAndPassword(secondaryAuth, targetAuthEmail, tempPassword);
     if (displayName.trim()) {
       await updateProfile(cred.user, { displayName: displayName.trim() });
     }
-    await sendEmailVerification(cred.user);
+    if (!useNicAuth && !isSyntheticNicEmail(targetAuthEmail)) {
+      await sendEmailVerification(cred.user).catch(() => undefined);
+    }
     return {
       uid: cred.user.uid,
-      email: cred.user.email || email.trim(),
+      email: cred.user.email || targetAuthEmail,
+      authType: useNicAuth || isSyntheticNicEmail(targetAuthEmail) ? 'nic_password' : 'email',
     };
   } finally {
     await signOut(secondaryAuth).catch(() => undefined);
@@ -189,7 +213,7 @@ export const subscribeToAuth = (
   });
 };
 
-// Startup Firestore connection check per error-handling-and-sdk.md
+// Startup Firestore connection check
 async function testConnection() {
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));

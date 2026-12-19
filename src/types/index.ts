@@ -13,18 +13,39 @@ export type SectionId =
   | '09'
   | '10'
   | '11'
-  | '12';
+  | '12'
+  | '13'
+  | '14'
+  | '15'
+  | '16';
+
+export type BranchId =
+  | 'B01'
+  | 'B02'
+  | 'B03'
+  | 'B04'
+  | 'B05'
+  | 'B06'
+  | 'B07'
+  | 'B08';
+
+export type WorkspaceSectionId = SectionId | BranchId;
+
+export type SubSectionId = string; // e.g. 'main', '11a'..'11m', '12a'..'12d', '13a'..'13e', '14a'..'14j', '15a'..'15b', '16a'..'16b', or custom officer sub-sections
 
 export type StaffRole =
   | 'officer'
   | 'subject_officer'
+  | 'records_officer'
   | 'section_head'
+  | 'administrative_officer'
   | 'divisional_secretary'
   | 'assistant_ds'
   | 'system_admin';
 
 export type EffectiveRole = StaffRole | 'super_admin';
 export type StaffStatus = 'pending' | 'active' | 'suspended';
+export type AuthAccountType = 'google' | 'email' | 'nic_password';
 
 export interface OfficerPermissions {
   canCreateBeneficiary: boolean;
@@ -33,16 +54,27 @@ export interface OfficerPermissions {
   canManageWelfare: boolean;
   canSyncSheets: boolean;
   canExportData: boolean;
+  canEditResourceProfile?: boolean;
+  canCompileAdminReport?: boolean;
+  canEditHrPlan?: boolean;
+  canManageOfficeOps?: boolean;
 }
 
 export interface StaffMember extends OfficerPermissions {
   uid: string;
   email: string;
+  nic?: string;
+  authType?: AuthAccountType;
   displayName: string;
   designation: string;
+  staffDivision?: string;
   photoURL?: string;
   role: StaffRole;
+  assignedBranches?: BranchId[];
   assignedSections?: SectionId[];
+  assignedSubSections?: SubSectionId[];
+  customOfficerSubjects?: string[];
+  adminReportChapters?: string[];
   status: StaffStatus;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -160,6 +192,77 @@ export interface DivisionProgramRecord {
   updatedAt?: unknown;
 }
 
+export type DynamicFieldType = 'text' | 'number' | 'date';
+
+export interface SectionFieldDefinition {
+  key: string;
+  label: string;
+  fieldType: DynamicFieldType;
+  isCustom?: boolean;
+}
+
+export interface SectionSchema {
+  id: string; // e.g. 'schema_11a' or 'schema_B01_main'
+  sectionId: WorkspaceSectionId;
+  subSectionId: SubSectionId;
+  subSectionTitle?: string;
+  sourceFileName?: string;
+  isCustomSubSection?: boolean;
+  createdByUid?: string;
+  columns: SectionFieldDefinition[];
+  updatedByUid: string;
+  updatedByName: string;
+  updatedAt?: unknown;
+}
+
+export type SubjectRecordStatus = 'pending' | 'in_progress' | 'approved' | 'completed' | 'rejected';
+
+export interface SubjectRecord {
+  id: string;
+  sectionId: WorkspaceSectionId;
+  subSectionId: SubSectionId;
+  referenceNo: string;
+  titleOrName: string;
+  nicOrRegNo: string;
+  gnDivision: string;
+  recordDate: string; // YYYY-MM-DD
+  recordYear: string;
+  recordMonth: string; // '01'..'12'
+  numericValue: number;
+  status: SubjectRecordStatus;
+  remarks: string;
+  dynamicFields: Record<string, string>;
+  submittedByUid: string;
+  submittedByName: string;
+  submittedByDesignation?: string;
+  updatedByUid: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type ProgressStatus = 'not_started' | 'in_progress' | 'completed' | 'delayed';
+
+export interface OfficerProgress {
+  id: string;
+  officerUid: string;
+  officerName: string;
+  officerDesignation: string;
+  officerRole: string;
+  sectionId: WorkspaceSectionId;
+  subSectionId: SubSectionId;
+  periodYear: string;
+  periodMonth: string;
+  taskTitle: string;
+  targetCount: number;
+  completedCount: number;
+  progressPercent: number;
+  status: ProgressStatus;
+  remarks: string;
+  recordDate: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
 export interface AuditLogEntry {
   id: string;
   actorUid: string;
@@ -186,6 +289,15 @@ export interface SystemSetting {
   updatedAt?: unknown;
 }
 
+export interface ExternalAppsConfig {
+  leaveAppUrl: string;
+  leaveAppLabel?: string;
+  personalFilesAppUrl: string;
+  personalFilesAppLabel?: string;
+  updatedByUid?: string;
+  updatedAt?: unknown;
+}
+
 export interface SheetColumnMapping {
   serialNo: number;
   fileNo: number;
@@ -200,3 +312,68 @@ export interface SheetColumnMapping {
   qrCode: number;
   rehabPlan: number;
 }
+
+export type GovernanceModuleId =
+  | 'resource_profile'
+  | 'hr_plan_cadre'
+  | 'hr_plan_3d_gap'
+  | 'hr_plan_priority'
+  | 'action_plan'
+  | 'strategic_plan'
+  | 'activity_plan'
+  | 'procurement_plan'
+  | 'post_mail'
+  | 'inventory'
+  | 'maintenance';
+
+export type GovernancePlanStatus = 'draft' | 'submitted' | 'approved' | 'final';
+
+export interface GovernancePlanRecord {
+  id: string;
+  moduleId: GovernanceModuleId;
+  subCategory?: string;
+  planYear: string; // e.g. '2025' or '2025-2029'
+  divisionName: string;
+  titleOrItem: string;
+  fields: Record<string, string>;
+  status: GovernancePlanStatus;
+  submittedByUid: string;
+  submittedByName: string;
+  submittedByDesignation?: string;
+  updatedByUid: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type AdminReportStatus = 'draft' | 'submitted' | 'compiled' | 'final';
+
+export interface AdminReportChapter {
+  id: string; // e.g. `${reportYear}_${chapterNo}`
+  reportYear: string;
+  chapterNo: string; // '01'..'16'
+  chapterTitle: string;
+  divisionName: string;
+  narrativeText: string;
+  columns: SectionFieldDefinition[];
+  rows: Array<Record<string, string>>;
+  status: AdminReportStatus;
+  assignedUid?: string;
+  assignedName?: string;
+  updatedByUid: string;
+  updatedByName: string;
+  updatedByDesignation?: string;
+  finalApprovedBy?: string;
+  updatedAt?: unknown;
+}
+
+export interface AdminReportChapterDef {
+  chapterNo: string;
+  titleSi: string;
+  titleEn: string;
+  titleTa: string;
+  divisionName: string;
+  defaultColumns: SectionFieldDefinition[];
+  starterNarrativeSi: string;
+  starterRows: Array<Record<string, string>>;
+}
+

@@ -1,1045 +1,1649 @@
 import React, { useMemo, useState } from 'react';
 import {
-  Accessibility,
   ArrowRight,
-  Banknote,
-  Building2,
-  FileSpreadsheet,
-  HeartHandshake,
-  Home,
+  Award,
+  BookOpen,
+  CheckCircle2,
+  ClipboardCheck,
+  ClipboardList,
+  Compass,
+  FolderKanban,
+  Inbox,
+  Layers,
   Package,
+  Plus,
+  Search,
+  ShoppingCart,
+  Trash2,
+  TrendingUp,
   UserCheck,
-  Users,
+  Wrench,
+  X,
 } from 'lucide-react';
 import {
   AppLanguage,
   Beneficiary,
-  DivisionProgramModule,
-  DivisionProgramRecord,
+  BranchId,
+  GovernanceModuleId,
+  OfficerProgress,
+  ProgressStatus,
   SectionId,
+  SectionSchema,
   StaffMember,
-  SystemSetting,
+  SubjectRecord,
+  SubSectionId,
   VoluntaryOrg,
   WelfareActivity,
-  WelfareCategory,
+  WorkspaceSectionId,
 } from '../types';
+import { OfficerProgressInput } from '../services/firestoreService';
 import {
-  calculateAgeFromDob,
-  DIVISION_PROGRAM_CATALOG,
+  DS_BRANCHES_8,
+  getCombinedSubSections,
+  getSectionById,
   getSectionLabel,
-  SERVICE_SECTIONS_12,
+  isBranchId,
+  KPI_CARD_PALETTES,
+  MONTH_OPTIONS,
+  SERVICE_SECTIONS_16,
   STAFF_ROLE_LABELS,
-  VOLUNTARY_ORG_SCOPES,
+  SUBSECTION_CARD_PALETTE,
 } from '../utils/sriLankaUtils';
 import { t } from '../utils/i18n';
+import { ConfirmDialog } from './ConfirmDialog';
+
+export type DashboardGovernanceView =
+  | 'resource_profile'
+  | 'admin_report'
+  | 'hr_plan'
+  | 'action_plan'
+  | 'strategic_plan'
+  | 'activity_plan'
+  | 'procurement_plan'
+  | 'post_mail'
+  | 'inventory'
+  | 'maintenance';
 
 interface DashboardAnalyticsProps {
+  currentUserUid: string;
+  currentOfficerName: string;
+  currentOfficerDesignation: string;
+  currentOfficerPhoto: string;
+  currentOfficerRole: string;
+  subjectRecords: SubjectRecord[];
+  officerProgress: OfficerProgress[];
   beneficiaries: Beneficiary[];
   welfareActivities: WelfareActivity[];
-  divisionPrograms: DivisionProgramRecord[];
   voluntaryOrgs: VoluntaryOrg[];
   staffMembers: StaffMember[];
-  allSheetSettings: Record<string, SystemSetting>;
+  schemas: Record<string, SectionSchema>;
+  assignedBranches: BranchId[];
   assignedSections: SectionId[];
+  assignedSubSections: SubSectionId[];
+  customOfficerSubjects?: string[];
   isExecutiveOversight: boolean;
-  discoveredTabsCount: number;
+  isNormalOfficer?: boolean;
   lang: AppLanguage;
-  onNavigateTab: (
-    tab: 'registry' | 'welfare' | 'orgs' | 'sheets',
-    filterCategory?: WelfareCategory,
-    programModule?: DivisionProgramModule
-  ) => void;
+  governanceCounts?: Partial<Record<GovernanceModuleId, number>>;
+  adminReportCompletedCount?: number;
+  onOpenGovernanceView?: (view: DashboardGovernanceView) => void;
+  onOpenSection: (sectionId: WorkspaceSectionId, subSectionId?: SubSectionId) => void;
+  onCreateProgress: (input: OfficerProgressInput) => Promise<void>;
+  onUpdateProgressStatus: (id: string, status: ProgressStatus, completedCount: number, targetCount: number) => Promise<void>;
+  onDeleteProgress: (item: OfficerProgress) => Promise<void>;
 }
 
+const PROGRESS_STATUS_LABELS: Record<ProgressStatus, { si: string; en: string; ta: string; cls: string }> = {
+  not_started: { si: 'ආරම්භ කර නැත', en: 'Not Started', ta: 'தொடங்கவில்லை', cls: 'text-slate-600 dark:text-slate-300' },
+  in_progress: { si: 'ක්‍රියාත්මක වෙමින්', en: 'In Progress', ta: 'செயற்பாட்டில்', cls: 'text-sky-700 dark:text-sky-300 font-semibold' },
+  completed: { si: 'සම්පූර්ණයි', en: 'Completed', ta: 'நிறைவு', cls: 'text-emerald-700 dark:text-emerald-300 font-bold' },
+  delayed: { si: 'ප්‍රමාද වී ඇත', en: 'Delayed', ta: 'தாமதம்', cls: 'text-rose-700 dark:text-rose-300 font-semibold' },
+};
+
 export const DashboardAnalytics: React.FC<DashboardAnalyticsProps> = ({
+  currentUserUid,
+  currentOfficerName,
+  currentOfficerDesignation,
+  currentOfficerPhoto,
+  currentOfficerRole,
+  subjectRecords,
+  officerProgress,
   beneficiaries,
   welfareActivities,
-  divisionPrograms,
   voluntaryOrgs,
   staffMembers,
-  allSheetSettings,
+  schemas,
+  assignedBranches,
   assignedSections,
+  assignedSubSections,
+  customOfficerSubjects = [],
   isExecutiveOversight,
-  discoveredTabsCount,
+  isNormalOfficer = false,
   lang,
-  onNavigateTab,
+  governanceCounts = {},
+  adminReportCompletedCount = 0,
+  onOpenGovernanceView,
+  onOpenSection,
+  onCreateProgress,
+  onUpdateProgressStatus,
+  onDeleteProgress,
 }) => {
-  const accessibleSections = useMemo(() => {
-    if (isExecutiveOversight) return SERVICE_SECTIONS_12;
-    const allowed = new Set<SectionId>(assignedSections);
-    return SERVICE_SECTIONS_12.filter((s) => allowed.has(s.id));
+  const visibleBranches = useMemo(() => {
+    if (isExecutiveOversight) return DS_BRANCHES_8;
+    return DS_BRANCHES_8.filter((b) => assignedBranches.includes(b.id as BranchId));
+  }, [isExecutiveOversight, assignedBranches]);
+
+  const visibleSections = useMemo(() => {
+    if (isExecutiveOversight) return SERVICE_SECTIONS_16;
+    return SERVICE_SECTIONS_16.filter((s) => assignedSections.includes(s.id as SectionId));
   }, [isExecutiveOversight, assignedSections]);
 
-  const [selectedSection, setSelectedSection] = useState<'all' | SectionId>(() =>
-    !isExecutiveOversight && accessibleSections.length === 1
-      ? accessibleSections[0].id
-      : 'all'
+  const visibleWorkspaces = useMemo(
+    () => [...visibleBranches, ...visibleSections],
+    [visibleBranches, visibleSections]
   );
 
-  const activeSectionFilter: 'all' | SectionId = useMemo(() => {
-    if (selectedSection === 'all') return 'all';
-    return accessibleSections.some((s) => s.id === selectedSection)
-      ? selectedSection
-      : accessibleSections[0]?.id || 'all';
-  }, [selectedSection, accessibleSections]);
+  const [officerRoleFilter, setOfficerRoleFilter] = useState<'all' | 'subject' | 'records'>('all');
+  const [sectionFilter, setSectionFilter] = useState<WorkspaceSectionId | 'all'>('all');
+  const [selectedOfficerUid, setSelectedOfficerUid] = useState<string | null>(null);
+  const [drilldownBranchId, setDrilldownBranchId] = useState<BranchId | null>(null);
+  const [drilldownSearch, setDrilldownSearch] = useState('');
+  const [showProgressModal, setShowProgressModal] = useState(false);
 
-  const activeSectionDef = useMemo(
-    () =>
-      activeSectionFilter === 'all'
-        ? null
-        : SERVICE_SECTIONS_12.find((s) => s.id === activeSectionFilter) || null,
-    [activeSectionFilter]
+  // Progress entry form state
+  const defaultSec: WorkspaceSectionId = visibleWorkspaces[0]?.id || 'B01';
+  const [pSectionId, setPSectionId] = useState<WorkspaceSectionId>(defaultSec);
+  const [pSubSectionId, setPSubSectionId] = useState<SubSectionId>('main');
+  const [pYear, setPYear] = useState<string>(String(new Date().getFullYear()));
+  const [pMonth, setPMonth] = useState<string>(String(new Date().getMonth() + 1).padStart(2, '0'));
+  const [pTaskTitle, setPTaskTitle] = useState('');
+  const [pTarget, setPTarget] = useState<number>(10);
+  const [pCompleted, setPCompleted] = useState<number>(0);
+  const [pStatus, setPStatus] = useState<ProgressStatus>('in_progress');
+  const [pRemarks, setPRemarks] = useState('');
+  const [savingProg, setSavingProg] = useState(false);
+
+  const [confirmDelete, setConfirmDelete] = useState<OfficerProgress | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  // Current officer's own progress stats
+  const myProgressLogs = useMemo(
+    () => officerProgress.filter((p) => p.officerUid === currentUserUid),
+    [officerProgress, currentUserUid]
   );
 
-  // Active officers assigned to a given section
-  const getOfficersForSection = (sectionId: SectionId): StaffMember[] => {
-    return staffMembers.filter((st) => {
-      if (st.status !== 'active') return false;
-      if (
-        st.role === 'divisional_secretary' ||
-        st.role === 'assistant_ds' ||
-        st.role === 'system_admin'
-      ) {
-        return false; // Executive/Admin listed separately; focus strip on assigned Subject Officers & Section Heads
-      }
-      return Array.isArray(st.assignedSections) && st.assignedSections.includes(sectionId);
+  const myRecordsCount = useMemo(
+    () => subjectRecords.filter((r) => r.submittedByUid === currentUserUid).length,
+    [subjectRecords, currentUserUid]
+  );
+
+  const myAvgProgress = useMemo(() => {
+    if (myProgressLogs.length === 0) return 0;
+    const sum = myProgressLogs.reduce((acc, p) => acc + (p.progressPercent || 0), 0);
+    return Math.round(sum / myProgressLogs.length);
+  }, [myProgressLogs]);
+
+  // Comparative Performance Matrix across Officers (Subject Officers vs Records Officers)
+  const visibleOfficers = useMemo(() => {
+    const active = staffMembers.filter((m) => m.status === 'active');
+    const scoped = isExecutiveOversight
+      ? active
+      : active.filter(
+          (m) =>
+            m.uid === currentUserUid ||
+            (m.assignedBranches || []).some((b) => assignedBranches.includes(b)) ||
+            (m.assignedSections || []).some((s) => assignedSections.includes(s))
+        );
+
+    return scoped
+      .filter((m) => {
+        if (officerRoleFilter === 'subject') {
+          return m.role === 'subject_officer' || m.role === 'section_head' || m.role === 'officer';
+        }
+        if (officerRoleFilter === 'records') {
+          return m.role === 'records_officer';
+        }
+        return true;
+      })
+      .filter((m) => {
+        if (sectionFilter === 'all') return true;
+        if (isBranchId(sectionFilter)) {
+          return (m.assignedBranches || []).includes(sectionFilter);
+        }
+        return (m.assignedSections || []).includes(sectionFilter);
+      })
+      .map((officer) => {
+        const logs = officerProgress.filter((p) => p.officerUid === officer.uid);
+        const avgPct =
+          logs.length > 0
+            ? Math.round(logs.reduce((acc, l) => acc + (l.progressPercent || 0), 0) / logs.length)
+            : 0;
+        const totalTarget = logs.reduce((acc, l) => acc + (l.targetCount || 0), 0);
+        const totalDone = logs.reduce((acc, l) => acc + (l.completedCount || 0), 0);
+        const submittedCount = subjectRecords.filter((r) => r.submittedByUid === officer.uid).length;
+        const latestLog = logs[0] || null;
+        return {
+          officer,
+          logsCount: logs.length,
+          avgPct,
+          totalTarget,
+          totalDone,
+          submittedCount,
+          latestLog,
+        };
+      });
+  }, [
+    staffMembers,
+    isExecutiveOversight,
+    currentUserUid,
+    assignedBranches,
+    assignedSections,
+    officerRoleFilter,
+    sectionFilter,
+    officerProgress,
+    subjectRecords,
+  ]);
+
+  const branchCardsData = useMemo(() => {
+    return visibleBranches.map((br) => {
+      const brId = br.id as BranchId;
+      const recs = subjectRecords.filter((r) => r.sectionId === brId);
+      const totalVal = recs.reduce((acc, r) => acc + (Number(r.numericValue) || 0), 0);
+      const officers = staffMembers.filter(
+        (m) => m.status === 'active' && (m.assignedBranches || []).includes(brId)
+      );
+      const brLogs = officerProgress.filter((p) => p.sectionId === brId);
+      const completedRecs = recs.filter((r) => r.status === 'completed' || r.status === 'approved').length;
+      const avgProgressPct =
+        brLogs.length > 0
+          ? Math.round(brLogs.reduce((acc, l) => acc + (l.progressPercent || 0), 0) / brLogs.length)
+          : recs.length > 0
+          ? Math.round((completedRecs / recs.length) * 100)
+          : 0;
+      const visibleSubs = getCombinedSubSections(brId, schemas, lang);
+      return {
+        br,
+        records: recs,
+        recordsCount: recs.length,
+        totalVal,
+        avgProgressPct,
+        officers,
+        visibleSubs,
+      };
     });
+  }, [visibleBranches, subjectRecords, officerProgress, staffMembers, schemas, lang]);
+
+  const sectionCardsData = useMemo(() => {
+    return visibleSections.map((sec) => {
+      const secId = sec.id as SectionId;
+      const recs = subjectRecords.filter((r) => r.sectionId === secId);
+      const totalVal = recs.reduce((acc, r) => acc + (Number(r.numericValue) || 0), 0);
+      const completedCount = recs.filter((r) => r.status === 'completed' || r.status === 'approved').length;
+      const officers = staffMembers.filter(
+        (m) => m.status === 'active' && (m.assignedSections || []).includes(secId)
+      );
+      const allSubsForSec = getCombinedSubSections(secId, schemas, lang);
+      const visibleSubs = isExecutiveOversight
+        ? allSubsForSec
+        : allSubsForSec.filter(
+            (sub) =>
+              sub.isCustomSubSection ||
+              assignedSubSections.length === 0 ||
+              assignedSubSections.includes(sub.id) ||
+              !sec.subSections.some((s) => assignedSubSections.includes(s.id))
+          );
+
+      return {
+        sec,
+        recordsCount: recs.length,
+        totalVal,
+        completedCount,
+        officers,
+        visibleSubs,
+      };
+    });
+  }, [visibleSections, subjectRecords, staffMembers, schemas, lang, isExecutiveOversight, assignedSubSections]);
+
+  const scopedProgressLogs = useMemo(() => {
+    if (isExecutiveOversight) return officerProgress;
+    return officerProgress.filter(
+      (p) =>
+        p.officerUid === currentUserUid ||
+        (isBranchId(p.sectionId)
+          ? assignedBranches.includes(p.sectionId)
+          : assignedSections.includes(p.sectionId))
+    );
+  }, [officerProgress, isExecutiveOversight, currentUserUid, assignedBranches, assignedSections]);
+
+  const handleSaveProgress = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pTaskTitle.trim()) return;
+    setSavingProg(true);
+    try {
+      await onCreateProgress({
+        sectionId: pSectionId,
+        subSectionId: pSubSectionId || 'main',
+        periodYear: pYear,
+        periodMonth: pMonth,
+        taskTitle: pTaskTitle.trim(),
+        targetCount: Math.max(0, Number(pTarget) || 0),
+        completedCount: Math.max(0, Number(pCompleted) || 0),
+        status: pStatus,
+        remarks: pRemarks.trim(),
+        recordDate: new Date().toISOString().slice(0, 10),
+      });
+      setPTaskTitle('');
+      setPRemarks('');
+      setShowProgressModal(false);
+    } finally {
+      setSavingProg(false);
+    }
   };
 
-  const sectionOfficers = useMemo(() => {
-    if (!activeSectionDef) return [];
-    const dedicated = getOfficersForSection(activeSectionDef.id);
-    if (dedicated.length > 0) return dedicated;
-    return staffMembers.filter(
-      (st) =>
-        st.status === 'active' &&
-        (st.role === 'section_head' || st.role === 'subject_officer') &&
-        Array.isArray(st.assignedSections) &&
-        st.assignedSections.includes(activeSectionDef.id)
-    );
-  }, [activeSectionDef, staffMembers]);
-
-  const analytics = useMemo(() => {
-    const total = beneficiaries.length;
-    const disabledList = beneficiaries.filter(
-      (b) => b.beneficiaryGroup === 'disabled' || b.beneficiaryGroup === 'both'
-    );
-    const elderlyList = beneficiaries.filter(
-      (b) => b.beneficiaryGroup === 'elderly' || b.beneficiaryGroup === 'both'
-    );
-
-    const activeBens =
-      activeSectionFilter === '01'
-        ? disabledList
-        : activeSectionFilter === '02'
-        ? elderlyList
-        : beneficiaries;
-
-    const allowances = welfareActivities.filter((w) => w.serviceCategory === 'allowance');
-    const equipment = welfareActivities.filter((w) => w.serviceCategory === 'equipment');
-    const housing = welfareActivities.filter((w) => w.serviceCategory === 'housing_aid');
-    const rehab = welfareActivities.filter((w) => w.serviceCategory === 'rehabilitation');
-
-    const totalAllowanceRs = allowances
-      .filter((a) => a.status === 'disbursed' || a.status === 'completed' || a.status === 'approved')
-      .reduce((acc, a) => acc + (a.numericAmount || 0), 0);
-
-    const totalHousingRs = housing
-      .filter((a) => a.status === 'disbursed' || a.status === 'completed' || a.status === 'approved')
-      .reduce((acc, a) => acc + (a.numericAmount || 0), 0);
-
-    const disabilityMap = new Map<string, number>();
-    for (const b of activeBens) {
-      const key = (b.disabilityStatus || 'Unspecified').trim();
-      disabilityMap.set(key, (disabilityMap.get(key) || 0) + 1);
-    }
-    const disabilityBreakdown = Array.from(disabilityMap.entries())
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 6);
-
-    const gnMap = new Map<string, number>();
-    for (const b of activeBens) {
-      const gn = (b.gnDivision || 'Other Matara DS GN').trim();
-      gnMap.set(gn, (gnMap.get(gn) || 0) + 1);
-    }
-    const gnBreakdown = Array.from(gnMap.entries())
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 6);
-
-    let male = 0;
-    let female = 0;
-    let youth = 0;
-    let adult = 0;
-    let preSenior = 0;
-    let senior70Plus = 0;
-
-    for (const b of activeBens) {
-      if (b.gender === 'Female') female++;
-      else male++;
-
-      const age = calculateAgeFromDob(b.dob);
-      if (age !== null) {
-        if (age < 18) youth++;
-        else if (age < 60) adult++;
-        else if (age < 70) preSenior++;
-        else senior70Plus++;
-      }
-    }
-
-    const pendingWelfare = welfareActivities.filter(
-      (w) => w.status === 'requested' || w.status === 'approved'
-    ).length;
-
-    return {
-      total,
-      activeBensCount: activeBens.length,
-      disabledCount: disabledList.length,
-      elderlyCount: elderlyList.length,
-      allowancesCount: allowances.length,
-      equipmentCount: equipment.length,
-      housingCount: housing.length,
-      rehabCount: rehab.length,
-      totalAllowanceRs,
-      totalHousingRs,
-      disabilityBreakdown,
-      gnBreakdown,
-      male,
-      female,
-      youth,
-      adult,
-      preSenior,
-      senior70Plus,
-      pendingWelfare,
-    };
-  }, [beneficiaries, welfareActivities, activeSectionFilter]);
-
-  const maxDisability = Math.max(1, ...analytics.disabilityBreakdown.map((d) => d[1]));
-  const maxGn = Math.max(1, ...analytics.gnBreakdown.map((g) => g[1]));
-
-  const sectionProgramAnalytics = useMemo(() => {
-    if (!activeSectionDef?.programModule) return null;
-    const mod = activeSectionDef.programModule;
-    const rows = divisionPrograms.filter((p) => p.programModule === mod);
-    const statusMap = {
-      active: rows.filter((r) => r.status === 'active').length,
-      completed: rows.filter((r) => r.status === 'completed').length,
-      verified: rows.filter((r) => r.status === 'verified').length,
-      pending: rows.filter((r) => r.status === 'pending').length,
-      referred: rows.filter((r) => r.status === 'referred').length,
-    };
-    const gnMap = new Map<string, number>();
-    for (const r of rows) {
-      const gn = (r.gnDivision || 'Matara DS').trim();
-      gnMap.set(gn, (gnMap.get(gn) || 0) + 1);
-    }
-    const topGn = Array.from(gnMap.entries())
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 6);
-    return { mod, rows, statusMap, topGn };
-  }, [activeSectionDef, divisionPrograms]);
-
-  const sectionSheetSetting = useMemo(() => {
-    if (!activeSectionDef) return null;
-    if (activeSectionDef.id === '01' || activeSectionDef.id === '02') {
-      return allSheetSettings['sheet_config'] || null;
-    }
-    return allSheetSettings[`section_${activeSectionDef.id}`] || null;
-  }, [activeSectionDef, allSheetSettings]);
-
-  const getCountForSection = (id: SectionId): number => {
-    if (id === '01') return analytics.disabledCount;
-    if (id === '02') return analytics.elderlyCount;
-    if (id === '09') return voluntaryOrgs.length;
-    const sec = SERVICE_SECTIONS_12.find((s) => s.id === id);
-    if (sec?.programModule) {
-      return divisionPrograms.filter((p) => p.programModule === sec.programModule).length;
-    }
-    return 0;
-  };
+  const modalSubSections = useMemo(
+    () => getCombinedSubSections(pSectionId, schemas, lang),
+    [pSectionId, schemas, lang]
+  );
 
   return (
     <div className="space-y-6">
-      {/* Section Analytics Selector Bar */}
-      <section className="glass-surface rounded-2xl p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h2 className="text-lg sm:text-xl font-bold text-emerald-950 dark:text-emerald-50">
+      {/* Personal Officer Header Card + Quick Progress Trigger */}
+      <div className="glass-surface rounded-2xl p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+        {/* Profile Picture ABOVE Name & Designation */}
+        <div className="flex flex-col sm:flex-row sm:items-center gap-4">
+          <div className="flex flex-col items-start gap-2.5">
+            {currentOfficerPhoto ? (
+              <img
+                src={currentOfficerPhoto}
+                alt={currentOfficerName}
+                referrerPolicy="no-referrer"
+                className="w-20 h-20 rounded-2xl object-cover border-2 border-emerald-700/30 dark:border-emerald-400/40 shadow-sm"
+              />
+            ) : (
+              <div className="w-20 h-20 rounded-2xl bg-emerald-900/10 dark:bg-emerald-800/45 text-emerald-800 dark:text-emerald-200 flex items-center justify-center">
+                <UserCheck className="w-9 h-9" />
+              </div>
+            )}
+            <div>
+              <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white">
+                {currentOfficerName}
+              </h2>
+              <p className="text-xs font-semibold text-cyan-700 dark:text-cyan-300">
+                {currentOfficerDesignation} ·{' '}
+                {STAFF_ROLE_LABELS[currentOfficerRole as keyof typeof STAFF_ROLE_LABELS]?.[lang] || currentOfficerRole}
+              </p>
+              <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+                {isExecutiveOversight
+                  ? t(
+                      lang,
+                      'ප්‍රධාන කාර්යාල අංශ 8, සමාජ සේවා විෂය කොටස් 16 සහ සියලු නිලධාරීන්ගේ කාර්ය සාධන අධීක්ෂණය',
+                      'Executive Oversight across 8 Core Branches, 16 Social Services Sections & Officers',
+                      '8 பிரதான பிரிவுகள், 16 சமூக சேவைப் பிரிவுகள் மற்றும் உத்தியோகத்தர் கண்காணிப்பு'
+                    )
+                  : t(
+                      lang,
+                      `ඔබට පවරා ඇති අංශ (${visibleBranches.length}) හා විෂය කොටස් (${visibleSections.length})`,
+                      `Assigned Branches (${visibleBranches.length}) & Subject Sections (${visibleSections.length})`,
+                      `ஒதுக்கப்பட்ட பிரிவுகள் (${visibleBranches.length + visibleSections.length})`
+                    )}
+              </p>
+              {customOfficerSubjects.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 mt-2">
+                  {customOfficerSubjects.map((subj) => (
+                    <span
+                      key={subj}
+                      className="text-[10px] font-semibold px-2 py-0.5 rounded-lg bg-cyan-500/15 dark:bg-cyan-400/15 text-cyan-900 dark:text-cyan-200 border border-cyan-400/35"
+                    >
+                      {subj}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Personal KPIs + Enter My Progress Button */}
+        <div className="flex flex-wrap items-center gap-4">
+          <div className="grid grid-cols-3 gap-3 text-center">
+            <div className="rounded-xl bg-sky-100 dark:bg-sky-950 border border-sky-300 dark:border-sky-700 px-3.5 py-2.5">
+              <p className="text-[11px] font-semibold text-sky-900 dark:text-sky-200">
+                {t(lang, 'මා ඇතුළත් කළ දත්ත', 'My Entries', 'என் பதிவுகள்')}
+              </p>
+              <p className="text-xl font-extrabold font-mono-tabular text-sky-950 dark:text-sky-50">
+                {myRecordsCount}
+              </p>
+            </div>
+            <div className="rounded-xl bg-emerald-100 dark:bg-emerald-950 border border-emerald-300 dark:border-emerald-700 px-3.5 py-2.5">
+              <p className="text-[11px] font-semibold text-emerald-900 dark:text-emerald-200">
+                {t(lang, 'මාගේ ප්‍රගතිය', 'My Progress', 'என் முன்னேற்றம்')}
+              </p>
+              <p className="text-xl font-extrabold font-mono-tabular text-emerald-900 dark:text-emerald-300">
+                {myAvgProgress}%
+              </p>
+            </div>
+            <div className="rounded-xl bg-amber-100 dark:bg-amber-950 border border-amber-300 dark:border-amber-700 px-3.5 py-2.5">
+              <p className="text-[11px] font-semibold text-amber-900 dark:text-amber-200">
+                {t(lang, 'කාර්ය වාර්තා', 'Progress Logs', 'அறிக்கைகள்')}
+              </p>
+              <p className="text-xl font-extrabold font-mono-tabular text-amber-950 dark:text-amber-50">
+                {myProgressLogs.length}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowProgressModal(true)}
+            className="glass-cta inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold transition-all hover:opacity-95 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>
               {t(
                 lang,
-                'මාතර කඩවත්සතර ප්‍රාදේශීය ලේකම් කාර්යාලය — අංශ 12 විශ්ලේෂණ පුවරුව',
-                'Matara Kadawathsathara DS — 12-Section Analytics Dashboard',
-                'மாத்தறை கடவத் சதர பிரதேச செயலகம் — 12 பிரிவுகள் பகுப்பாய்வு'
+                'මගේ කාර්ය සාධනය / ප්‍රගතිය ඇතුළත් කරන්න',
+                'Enter My Work Progress',
+                'எனது முன்னேற்றத்தை உள்ளிடுக'
               )}
-            </h2>
-            <p className="text-xs text-emerald-900/70 dark:text-emerald-200/75 mt-0.5">
-              {isExecutiveOversight
-                ? t(
-                    lang,
-                    'සම්පූර්ණ අංශ 12ම අධීක්ෂණ ප්‍රවේශය (ප්‍රාදේශීය ලේකම් / සහකාර ප්‍රා.ලේ. / පරිපාලක)',
-                    'Full Executive Oversight across all 12 Social Service sections',
-                    'அனைத்து 12 பிரிவுகளின் முழுமையான கண்காணிப்பு'
-                  )
-                : t(
-                    lang,
-                    `ඔබට පවරා ඇති අංශ (${accessibleSections.length}) සඳහා සජීවී විශ්ලේෂණ`,
-                    `Scoped live analytics for your ${accessibleSections.length} assigned section(s)`,
-                    `உங்களுக்கு ஒதுக்கப்பட்ட ${accessibleSections.length} பிரிவுகளுக்கான பகுப்பாய்வு`
-                  )}
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3 text-xs text-emerald-900/75 dark:text-emerald-200/80 font-mono-tabular">
-            <span>
-              {t(lang, 'වසම් ටැබ්:', 'GN Tabs:', 'பிரிவு தாவல்கள்:')}{' '}
-              <strong className="text-emerald-950 dark:text-emerald-50">
-                {discoveredTabsCount || analytics.gnBreakdown.length} / 66
-              </strong>
             </span>
-            <span>·</span>
-            <span>
-              {t(lang, 'සක්‍රිය නිලධාරීන්:', 'Active Staff:', 'செயலில் உள்ளோர்:')}{' '}
-              <strong className="text-emerald-950 dark:text-emerald-50">
-                {staffMembers.filter((s) => s.status === 'active').length}
-              </strong>
-            </span>
-          </div>
+          </button>
         </div>
+      </div>
 
-        {/* Section Switcher Pills */}
-        <div className="flex flex-wrap items-center gap-2">
-          {(isExecutiveOversight || accessibleSections.length > 1) && (
-            <button
-              type="button"
-              onClick={() => setSelectedSection('all')}
-              className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-colors ${
-                activeSectionFilter === 'all'
-                  ? 'bg-emerald-900 dark:bg-emerald-600 text-white'
-                  : 'bg-emerald-950/5 dark:bg-emerald-900/40 text-emerald-950 dark:text-emerald-100 hover:bg-emerald-950/10'
-              }`}
-            >
-              {isExecutiveOversight
-                ? t(lang, 'සියලුම අංශ 12', 'All 12 Sections', 'அனைத்து 12 பிரிவுகள்')
-                : t(
-                    lang,
-                    `මගේ අංශ (${accessibleSections.length})`,
-                    `My Sections (${accessibleSections.length})`,
-                    `என் பிரிவுகள் (${accessibleSections.length})`
-                  )}
-            </button>
-          )}
-
-          {accessibleSections.map((sec) => {
-            const active = activeSectionFilter === sec.id;
-            return (
-              <button
-                key={sec.id}
-                type="button"
-                onClick={() => setSelectedSection(sec.id)}
-                className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors ${
-                  active
-                    ? 'bg-emerald-900 dark:bg-emerald-600 text-white border-emerald-900'
-                    : 'bg-white/75 dark:bg-emerald-950/60 text-emerald-950 dark:text-emerald-100 border-emerald-900/15 dark:border-emerald-700/40 hover:border-emerald-600'
-                }`}
-              >
-                {sec.id} · {lang === 'si' ? sec.shortSi : lang === 'ta' ? sec.shortTa : sec.shortEn}
-              </button>
-            );
-          })}
+      {/* Executive Summary Metrics Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className={`rounded-2xl p-4 space-y-1 ${KPI_CARD_PALETTES[0]}`}>
+          <p className="text-xs font-semibold text-cyan-950/80 dark:text-cyan-200">
+            {t(lang, 'අංශ හා විෂය වාර්තා (Records)', 'Branch & Subject Records', 'பிரிவுப் பதிவுகள்')}
+          </p>
+          <p className="text-2xl font-extrabold font-mono-tabular text-slate-900 dark:text-white">
+            {
+              subjectRecords.filter(
+                (r) =>
+                  isExecutiveOversight ||
+                  (isBranchId(r.sectionId)
+                    ? assignedBranches.includes(r.sectionId)
+                    : assignedSections.includes(r.sectionId))
+              ).length
+            }
+          </p>
         </div>
-      </section>
+        <div className={`rounded-2xl p-4 space-y-1 ${KPI_CARD_PALETTES[1]}`}>
+          <p className="text-xs font-semibold text-sky-950/80 dark:text-sky-200">
+            {t(lang, '66-GN ප්‍රතිලාභී ලේඛනය', '66-GN Registry Citizens', '66-GN பயனாளிகள்')}
+          </p>
+          <p className="text-2xl font-extrabold font-mono-tabular text-sky-950 dark:text-sky-50">
+            {beneficiaries.length}
+          </p>
+        </div>
+        <div className={`rounded-2xl p-4 space-y-1 ${KPI_CARD_PALETTES[2]}`}>
+          <p className="text-xs font-semibold text-amber-950/80 dark:text-amber-200">
+            {t(lang, 'සමාජ සේවා ආධාර හා NGO', 'Welfare & NGOs', 'நலன் & தொண்டு அமைப்பு')}
+          </p>
+          <p className="text-2xl font-extrabold font-mono-tabular text-amber-950 dark:text-amber-50">
+            {welfareActivities.length + voluntaryOrgs.length}
+          </p>
+        </div>
+        <div className={`rounded-2xl p-4 space-y-1 ${KPI_CARD_PALETTES[3]}`}>
+          <p className="text-xs font-semibold text-violet-950/80 dark:text-violet-200">
+            {t(lang, 'සක්‍රිය නිලධාරීන්', 'Active Staff Officers', 'செயலில் உள்ள உத்தியோகத்தர்கள்')}
+          </p>
+          <p className="text-2xl font-extrabold font-mono-tabular text-violet-950 dark:text-violet-50">
+            {visibleOfficers.length}
+          </p>
+        </div>
+      </div>
 
-      {/* Assigned Subject Officer Profile Strip when viewing a single section */}
-      {activeSectionDef && (
-        <section className="glass-surface rounded-2xl p-6 space-y-4 border border-emerald-900/15 dark:border-emerald-700/40">
-          <div className="flex flex-wrap items-center justify-between gap-4">
+      {/* Officer Performance & Progress Comparison (Subject Officer vs Clerical/Records Officer) */}
+      <div className="glass-surface rounded-2xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <TrendingUp className="w-5 h-5 text-emerald-700 dark:text-emerald-300" />
             <div>
-              <span className="text-xs font-mono-tabular font-bold text-emerald-800 dark:text-emerald-300">
-                SECTION {activeSectionDef.id}
-              </span>
-              <h3 className="text-lg font-bold text-emerald-950 dark:text-emerald-50">
-                {getSectionLabel(activeSectionDef, lang)}
+              <h3 className="text-base font-bold text-emerald-950 dark:text-emerald-50">
+                {t(
+                  lang,
+                  'නිලධාරී කාර්ය සාධනය සහ ප්‍රගතිය (විෂය නිලධාරී හා ලේඛන කටයුතු භාර නිලධාරී)',
+                  'Officer Performance & Progress (Subject Officers & Clerical/Records Officers)',
+                  'உத்தியோகத்தர் செயல்திறன் மற்றும் முன்னேற்றம்'
+                )}
               </h3>
+              <p className="text-xs text-emerald-900/70 dark:text-emerald-200/75">
+                {isExecutiveOversight
+                  ? t(
+                      lang,
+                      'සියලුම නිලධාරීන්ගේ කාර්ය සාධන ප්‍රතිශතය, ඉලක්ක හා ඇතුළත් කළ වාර්තා වෙන වෙනම නරඹන්න.',
+                      'Compare Subject & Records Officer targets, completion rates, and submitted records.',
+                      'அனைத்து உத்தியோகத்தர்களின் இலக்குகள் மற்றும் முன்னேற்றத்தை ஒப்பிடவும்.'
+                    )
+                  : t(
+                      lang,
+                      'ඔබගේ සහ ඔබේ අංශයේ නිලධාරීන්ගේ කාර්ය සාධන ප්‍රගතිය.',
+                      'Performance progress for you and your section officers.',
+                      'உங்கள் மற்றும் உங்கள் பிரிவு உத்தியோகத்தர்களின் செயல்திறன்.'
+                    )}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-xl bg-emerald-950/6 dark:bg-emerald-900/40 p-1 text-xs font-semibold">
+              {(
+                [
+                  ['all', t(lang, 'සියලුම', 'All', 'அனைத்தும்')],
+                  ['subject', t(lang, 'විෂය නිලධාරීන්', 'Subject Officers', 'விடய உத்தியோகத்தர்')],
+                  ['records', t(lang, 'ලේඛන නිලධාරීන්', 'Records Officers', 'ஆவண உத்தியோகத்தர்')],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setOfficerRoleFilter(key)}
+                  className={`px-3 py-1.5 rounded-lg transition-colors ${
+                    officerRoleFilter === key
+                      ? 'bg-emerald-900 dark:bg-emerald-600 text-white'
+                      : 'text-emerald-900/75 dark:text-emerald-200'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5">
-              {sectionSheetSetting?.spreadsheetId || sectionSheetSetting?.appsScriptUrl ? (
-                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-800 dark:text-emerald-300">
-                  <FileSpreadsheet className="w-4 h-4" />
-                  <span>
-                    {t(lang, 'Google Sheet සම්බන්ධයි', 'Google Sheet Linked', 'Sheet இணைக்கப்பட்டது')}
-                  </span>
-                </span>
-              ) : (
+            <select
+              value={sectionFilter}
+              onChange={(e) => setSectionFilter(e.target.value as WorkspaceSectionId | 'all')}
+              className="glass-input px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-900 dark:text-slate-50"
+            >
+              <option value="all">{t(lang, 'සියලුම අංශ', 'All Branches & Sections', 'அனைத்து பிரிவுகளும்')}</option>
+              {visibleBranches.length > 0 && (
+                <optgroup label={t(lang, 'ප්‍රධාන කාර්යාල අංශ (01–08)', 'Core DS Branches', 'பிரதான பிரிவுகள்')}>
+                  {visibleBranches.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {getSectionLabel(b, lang)}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {visibleSections.length > 0 && (
+                <optgroup label={t(lang, 'සමාජ සේවා විෂය කොටස් (01–16)', 'Social Services Sections', 'சமூக சேவைப் பிரிவுகள்')}>
+                  {visibleSections.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {getSectionLabel(s, lang)}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+            </select>
+          </div>
+        </div>
+
+        {visibleOfficers.length === 0 ? (
+          <p className="text-xs text-emerald-900/65 dark:text-emerald-200/70 py-4 text-center">
+            {t(lang, 'තෝරාගත් පෙරහනට අදාළ නිලධාරීන් නොමැත.', 'No officers match the current filter.', 'பொருந்தும் உத்தியோகத்தர்கள் இல்லை.')}
+          </p>
+        ) : (
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+              {visibleOfficers.map(({ officer, logsCount, avgPct, totalTarget, totalDone, submittedCount, latestLog }, idx) => {
+                const cardPalette = SUBSECTION_CARD_PALETTE[idx % SUBSECTION_CARD_PALETTE.length];
+                const isSelectedOfficer = selectedOfficerUid === officer.uid;
+                const canInspectOfficer = !isNormalOfficer || officer.uid === currentUserUid;
+                return (
                 <button
                   type="button"
-                  onClick={() => onNavigateTab('sheets')}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 text-amber-950 dark:text-amber-200 text-xs font-semibold"
+                  key={officer.uid}
+                  onClick={() => {
+                    if (!canInspectOfficer) return;
+                    setSelectedOfficerUid((prev) => (prev === officer.uid ? null : officer.uid));
+                  }}
+                  className={`text-left rounded-2xl ${cardPalette.bg} border-2 ${
+                    isSelectedOfficer ? 'border-purple-700 dark:border-cyan-400' : cardPalette.border
+                  } p-4 space-y-3 transition-colors ${canInspectOfficer ? 'cursor-pointer hover:border-purple-500' : 'cursor-default'}`}
                 >
-                  <FileSpreadsheet className="w-3.5 h-3.5" />
-                  <span>
-                    {t(lang, 'Google Sheet සම්බන්ධ කරන්න', 'Connect Section Sheet', 'Sheet இணைக்க')}
-                  </span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() =>
-                  onNavigateTab(
-                    activeSectionDef.targetTab,
-                    undefined,
-                    activeSectionDef.programModule
-                  )
-                }
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-900 dark:bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-800 transition-colors"
-              >
-                <span>{t(lang, 'අංශ දත්ත විවෘත කරන්න', 'Open Section Records', 'பதிவுகளைத் திற')}</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-
-          {/* Assigned Officers with Name, Designation & Profile Picture */}
-          <div className="space-y-2.5">
-            <p className="text-xs font-semibold text-emerald-900/75 dark:text-emerald-200/80 flex items-center gap-1.5">
-              <UserCheck className="w-4 h-4 text-emerald-700 dark:text-emerald-300" />
-              <span>
-                {t(
-                  lang,
-                  'මෙම අංශය සඳහා පත් කළ විෂය නිලධාරීන් / අංශ ප්‍රධානීන්:',
-                  'Assigned Subject Officers & Section Heads:',
-                  'ஒதுக்கப்பட்ட விடய உத்தியோகத்தர்கள்:'
-                )}
-              </span>
-            </p>
-
-            {sectionOfficers.length === 0 ? (
-              <p className="text-xs text-emerald-900/65 dark:text-emerald-200/70 italic">
-                {t(
-                  lang,
-                  'මෙම අංශයට තවමත් විශේෂිත විෂය නිලධාරියෙකු පත් කර නොමැත (ප්‍රවේශ පාලනය තුළින් පත් කළ හැක).',
-                  'No dedicated Subject Officer assigned to this section yet (assign in Access Control).',
-                  'இந்தப் பிரிவுக்கு இன்னும் உத்தியோகத்தர் ஒதுக்கப்படவில்லை.'
-                )}
-              </p>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                {sectionOfficers.map((officer) => (
-                  <div
-                    key={officer.uid}
-                    className="flex items-center gap-3.5 p-3.5 rounded-2xl bg-white/80 dark:bg-emerald-950/65 border border-emerald-900/12 dark:border-emerald-700/40"
-                  >
+                  {/* Profile Picture ABOVE Name & Designation */}
+                  <div className="flex flex-col items-start gap-2">
                     {officer.photoURL ? (
                       <img
                         src={officer.photoURL}
                         alt={officer.displayName}
                         referrerPolicy="no-referrer"
-                        className="w-12 h-12 rounded-2xl object-cover border border-emerald-900/20 dark:border-emerald-600/50 shrink-0"
+                        className="w-14 h-14 rounded-2xl object-cover border border-emerald-800/25 dark:border-emerald-400/30"
                       />
                     ) : (
-                      <div className="w-12 h-12 rounded-2xl bg-emerald-900 text-amber-200 font-bold flex items-center justify-center text-sm shrink-0">
-                        {(officer.displayName || 'OF').slice(0, 2).toUpperCase()}
+                      <div className="w-14 h-14 rounded-2xl bg-white dark:bg-emerald-900/50 text-emerald-800 dark:text-emerald-200 flex items-center justify-center border border-emerald-900/15">
+                        <UserCheck className="w-6 h-6" />
                       </div>
                     )}
-                    <div className="min-w-0">
+                    <div className="w-full">
                       <p className="font-bold text-sm text-emerald-950 dark:text-emerald-50 truncate">
                         {officer.displayName}
                       </p>
-                      <p className="text-xs font-medium text-emerald-800 dark:text-emerald-300 truncate">
-                        {officer.designation}
-                      </p>
-                      <p className="text-[11px] text-emerald-900/65 dark:text-emerald-200/70 truncate">
-                        {STAFF_ROLE_LABELS[officer.role][lang]}
+                      <p className="text-[11px] font-medium text-emerald-800 dark:text-emerald-300 truncate">
+                        {officer.designation} · {STAFF_ROLE_LABELS[officer.role]?.[lang] || officer.role}
                       </p>
                     </div>
                   </div>
-                ))}
-              </div>
-            )}
+
+                  {/* Progress Bar */}
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-emerald-900/80 dark:text-emerald-200/80">
+                        {t(lang, 'සාමාන්‍ය ප්‍රගතිය', 'Average Progress', 'சராசரி முன்னேற்றம்')}
+                      </span>
+                      <span className="font-mono-tabular font-extrabold text-emerald-900 dark:text-emerald-300">
+                        {avgPct}%
+                      </span>
+                    </div>
+                    <div className="h-2 rounded-full bg-emerald-900/12 dark:bg-emerald-400/15 overflow-hidden">
+                      <div
+                        className="h-full bg-purple-700 dark:bg-cyan-400 rounded-full transition-all"
+                        style={{ width: `${avgPct}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2 pt-1 text-[11px] border-t border-emerald-900/10 dark:border-emerald-400/15">
+                    <div>
+                      <span className="text-emerald-900/65 dark:text-emerald-200/65 block">
+                        {t(lang, 'දත්ත වාර්තා', 'Entries', 'பதிவுகள்')}
+                      </span>
+                      <span className="font-mono-tabular font-bold text-emerald-950 dark:text-emerald-50">
+                        {submittedCount}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-emerald-900/65 dark:text-emerald-200/65 block">
+                        {t(lang, 'ඉලක්ක / කළ', 'Done/Target', 'முடிந்தது')}
+                      </span>
+                      <span className="font-mono-tabular font-bold text-emerald-950 dark:text-emerald-50">
+                        {totalDone}/{totalTarget}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-emerald-900/65 dark:text-emerald-200/65 block">
+                        {t(lang, 'වාර්තා ගණන', 'Logs', 'அறிக்கை')}
+                      </span>
+                      <span className="font-mono-tabular font-bold text-emerald-950 dark:text-emerald-50">
+                        {logsCount}
+                      </span>
+                    </div>
+                  </div>
+
+                  {latestLog && (
+                    <p className="text-[11px] text-emerald-900/75 dark:text-emerald-200/80 truncate">
+                      {t(lang, 'මෑත කාර්යය:', 'Latest:', 'சமீபத்தியது:')} {latestLog.taskTitle} ({latestLog.progressPercent}%)
+                    </p>
+                  )}
+                  {canInspectOfficer && (
+                    <p className="text-[10px] font-bold text-purple-700 dark:text-cyan-300">
+                      {isSelectedOfficer
+                        ? t(lang, 'විස්තර පෙන්වමින් පවතී ▲', 'Showing details ▲', 'விவரம் காட்டப்படுகிறது')
+                        : t(lang, 'තොරතුරු බැලීමට ක්ලික් කරන්න ▼', 'Click to inspect officer records ▼', 'விவரம் பார்க்க அழுத்துக')}
+                    </p>
+                  )}
+                </button>
+                );
+              })}
+            </div>
+
+            {selectedOfficerUid && (() => {
+              const found = visibleOfficers.find((o) => o.officer.uid === selectedOfficerUid);
+              if (!found) return null;
+              const offRecs = subjectRecords.filter((r) => r.submittedByUid === selectedOfficerUid);
+              return (
+                <div className="rounded-2xl border-2 border-purple-400 dark:border-cyan-500/50 bg-purple-50 dark:bg-slate-900/80 p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <h4 className="text-sm font-bold text-slate-950 dark:text-white">
+                        {found.officer.displayName} — {t(lang, 'නිලධාරී වාර්තා සහ දත්ත', 'Officer Submitted Records', 'உத்தியோகத்தர் பதிவுகள்')} ({offRecs.length})
+                      </h4>
+                      <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                        {found.officer.designation} · {found.officer.staffDivision || ''}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedOfficerUid(null)}
+                      className="p-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  {offRecs.length === 0 ? (
+                    <p className="text-xs text-slate-600 dark:text-slate-300 py-3">
+                      {t(lang, 'මෙම නිලධාරියා තවමත් දත්ත වාර්තා ඇතුළත් කර නොමැත.', 'No records submitted by this officer yet.', 'பதிவுகள் இல்லை.')}
+                    </p>
+                  ) : (
+                    <div className="overflow-x-auto bg-white dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800">
+                      <table className="w-full text-left text-xs border-collapse">
+                        <thead>
+                          <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300">
+                            <th className="py-2 px-3">{t(lang, 'අංශය', 'Section', 'பிரிவு')}</th>
+                            <th className="py-2 px-3">{t(lang, 'මාතෘකාව / නම', 'Title / Name', 'தலைப்பு')}</th>
+                            <th className="py-2 px-3">{t(lang, 'දිනය', 'Date', 'திகதி')}</th>
+                            <th className="py-2 px-3">{t(lang, 'තත්ත්වය', 'Status', 'நிலை')}</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                          {offRecs.slice(0, 20).map((r) => (
+                            <tr key={r.id}>
+                              <td className="py-2 px-3 font-mono-tabular font-semibold">{r.sectionId}</td>
+                              <td className="py-2 px-3 font-semibold text-slate-900 dark:text-white">{r.titleOrName}</td>
+                              <td className="py-2 px-3 font-mono-tabular text-slate-600 dark:text-slate-300">{r.recordDate}</td>
+                              <td className="py-2 px-3 capitalize">{r.status}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
-        </section>
+        )}
+      </div>
+
+      {/* Submitted Progress Entries Table (Every Officer Can Add & Update Their Own) */}
+      <div className="glass-surface rounded-2xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <ClipboardList className="w-5 h-5 text-emerald-700 dark:text-emerald-300" />
+            <h3 className="text-base font-bold text-emerald-950 dark:text-emerald-50">
+              {t(lang, 'කාර්ය සාධන හා ප්‍රගති සටහන්', 'Submitted Officer Progress Logs', 'முன்னேற்றப் பதிவுகள்')}
+            </h3>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowProgressModal(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-900 dark:bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-800"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>{t(lang, 'නව ප්‍රගතියක් එක් කරන්න', 'Add Progress Entry', 'புதிய பதிவு')}</span>
+          </button>
+        </div>
+
+        {scopedProgressLogs.length === 0 ? (
+          <div className="py-8 text-center space-y-2">
+            <Award className="w-8 h-8 text-emerald-700/50 mx-auto" />
+            <p className="text-xs text-emerald-900/70 dark:text-emerald-200/75">
+              {t(
+                lang,
+                'තවමත් ප්‍රගති සටහන් ඇතුළත් කර නොමැත. ඉහත බොත්තමෙන් ඔබගේ කාර්ය සාධනය එක් කරන්න.',
+                'No progress logs submitted yet. Click "Add Progress Entry" to record your targets.',
+                'இதுவரை முன்னேற்றப் பதிவுகள் இல்லை.'
+              )}
+            </p>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-emerald-900/10 dark:border-emerald-400/15 text-emerald-900/65 dark:text-emerald-200/70">
+                  <th className="py-2.5 px-3 font-semibold">{t(lang, 'නිලධාරියා', 'Officer', 'உத்தியோகத்தர்')}</th>
+                  <th className="py-2.5 px-3 font-semibold">{t(lang, 'අංශය / කාලය', 'Section / Period', 'பிரிவு / காலம்')}</th>
+                  <th className="py-2.5 px-3 font-semibold">{t(lang, 'කාර්යය', 'Task', 'பணி')}</th>
+                  <th className="py-2.5 px-3 font-semibold text-right">{t(lang, 'ප්‍රගතිය', 'Progress', 'முன்னேற்றம்')}</th>
+                  <th className="py-2.5 px-3 font-semibold">{t(lang, 'තත්ත්වය', 'Status', 'நிலை')}</th>
+                  <th className="py-2.5 px-3 font-semibold text-right">{t(lang, 'ක්‍රියා', 'Actions', 'செயல்கள்')}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-emerald-900/8 dark:divide-emerald-400/10">
+                {scopedProgressLogs.slice(0, 40).map((item) => {
+                  const isMine = item.officerUid === currentUserUid;
+                  const canEditItem = isMine || isExecutiveOversight;
+                  const secObj = getSectionById(item.sectionId);
+                  const stInfo = PROGRESS_STATUS_LABELS[item.status] || PROGRESS_STATUS_LABELS.in_progress;
+
+                  return (
+                    <tr key={item.id} className="hover:bg-emerald-50/40 dark:hover:bg-emerald-900/20">
+                      <td className="py-2.5 px-3">
+                        <p className="font-semibold text-emerald-950 dark:text-emerald-50">{item.officerName}</p>
+                        <p className="text-[11px] text-emerald-900/65 dark:text-emerald-200/65">
+                          {item.officerDesignation}
+                        </p>
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <p className="font-medium text-emerald-950 dark:text-emerald-100">
+                          {secObj.id}. {lang === 'si' ? secObj.shortSi : lang === 'ta' ? secObj.shortTa : secObj.shortEn}
+                          {item.subSectionId && item.subSectionId !== 'main' ? ` (${item.subSectionId})` : ''}
+                        </p>
+                        <p className="text-[11px] font-mono-tabular text-emerald-900/65 dark:text-emerald-200/65">
+                          {item.periodYear}-{item.periodMonth}
+                        </p>
+                      </td>
+                      <td className="py-2.5 px-3 max-w-xs">
+                        <p className="font-semibold text-emerald-950 dark:text-emerald-50">{item.taskTitle}</p>
+                        {item.remarks && (
+                          <p className="text-[11px] text-emerald-900/70 dark:text-emerald-200/75 truncate">{item.remarks}</p>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono-tabular">
+                        <span className="font-bold text-emerald-800 dark:text-emerald-300">{item.progressPercent}%</span>
+                        <span className="block text-[11px] text-emerald-900/65 dark:text-emerald-200/65">
+                          {item.completedCount} / {item.targetCount}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <span className={stInfo.cls}>{stInfo[lang]}</span>
+                      </td>
+                      <td className="py-2.5 px-3 text-right">
+                        {canEditItem && (
+                          <div className="inline-flex items-center gap-1">
+                            {item.status !== 'completed' && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateProgressStatus(
+                                    item.id,
+                                    'completed',
+                                    Math.max(item.completedCount, item.targetCount),
+                                    item.targetCount
+                                  )
+                                }
+                                className="p-1.5 rounded-lg text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50"
+                                title={t(lang, 'සම්පූර්ණ ලෙස ලකුණු කරන්න', 'Mark Completed', 'நிறைவு செய்க')}
+                              >
+                                <CheckCircle2 className="w-4 h-4" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDelete(item)}
+                              className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50"
+                              title={t(lang, 'මකන්න', 'Delete', 'நீக்கு')}
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Institutional Governance Plans & Office Operations Quick-Launch Cards */}
+      {onOpenGovernanceView && (
+        <div className="space-y-5">
+          <div className="space-y-3">
+            <h3 className="text-base font-bold text-slate-900 dark:text-white">
+              {t(
+                lang,
+                'ආයතනික පාලනය, සැලසුම් හා වාර්තා (MATARA DS e-GOV MANAGER)',
+                'Institutional Governance, Planning & Reports (MATARA DS e-GOV MANAGER)',
+                'நிறுவன ஆளுகை, திட்டங்கள் மற்றும் அறிக்கைகள்'
+              )}
+            </h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+              {(
+                [
+                  {
+                    id: 'resource_profile',
+                    Icon: Layers,
+                    si: 'සම්පත් පැතිකඩ (Sampath Pathikada)',
+                    en: 'Divisional Resource Profile',
+                    ta: 'வள விவரக்குறிப்பு',
+                    subSi: 'වසම් 66 ජනගහන, පොදු තොරතුරු 36, ගම් හා PDF මුද්‍රණය',
+                    subEn: '66-GN Population, 36 Metrics & Printable PDF Book',
+                    count: String(governanceCounts.resource_profile || 0),
+                    grad: 'bg-cyan-100 dark:bg-cyan-950 border-cyan-300 dark:border-cyan-700',
+                  },
+                  {
+                    id: 'admin_report',
+                    Icon: BookOpen,
+                    si: 'වාර්ෂික පාලන වාර්තාව (16 පරිච්ඡේද)',
+                    en: 'Annual Administration Report (16 Ch.)',
+                    ta: 'வருடாந்த நிருவாக அறிக்கை (16)',
+                    subSi: 'ඒකාබද්ධ සම්පාදනය, Word / A4 PDF ග්‍රන්ථ මුද්‍රණය',
+                    subEn: 'Collaborative Chapters, Word & A4 PDF Book Export',
+                    count: `${adminReportCompletedCount}/16`,
+                    grad: 'bg-amber-100 dark:bg-amber-950 border-amber-300 dark:border-amber-700',
+                  },
+                  {
+                    id: 'hr_plan',
+                    Icon: ClipboardCheck,
+                    si: 'අංශ මානව සම්පත් සැලැස්ම (HR Plan)',
+                    en: 'Division HR Plan (3 Templates)',
+                    ta: 'மனிதவளத் திட்டம் (3 படிவங்கள்)',
+                    subSi: 'සේවක සංඛ්‍යා Cadre, 3D පරතර විශ්ලේෂණය හා ප්‍රමුඛතා',
+                    subEn: 'Cadre Audit, 3D HR Gap Analysis & Priority Matrix',
+                    count: String(
+                      (governanceCounts.hr_plan_cadre || 0) +
+                        (governanceCounts.hr_plan_3d_gap || 0) +
+                        (governanceCounts.hr_plan_priority || 0)
+                    ),
+                    grad: 'bg-purple-100 dark:bg-purple-950 border-purple-300 dark:border-purple-700',
+                  },
+                  {
+                    id: 'action_plan',
+                    Icon: FolderKanban,
+                    si: 'වාර්ෂික ක්‍රියාකාරී සැලැස්ම',
+                    en: 'Annual Action Plan',
+                    ta: 'வருடாந்த செயல் திட்டம்',
+                    subSi: 'සියලු නිලධාරීන්ගේ වාර්ෂික ඉලක්ක, KPI හා ප්‍රගතිය',
+                    subEn: 'Annual targets, KPIs & Excel/Word import',
+                    count: String(governanceCounts.action_plan || 0),
+                    grad: 'bg-rose-100 dark:bg-rose-950 border-rose-300 dark:border-rose-700',
+                  },
+                  {
+                    id: 'strategic_plan',
+                    Icon: Compass,
+                    si: 'ඉදිරි වසර 5 උපාය මාර්ගික සැලැස්ම',
+                    en: '5-Year Strategic Plan',
+                    ta: '5-ஆண்டு மூலோபாய திட்டம்',
+                    subSi: 'දිගුකාලීන ඉදිරි දැක්ම, කුළුණු සහ වසර 5 ප්‍රතිඵල',
+                    subEn: '5-Year strategic pillars, outputs & milestones',
+                    count: String(governanceCounts.strategic_plan || 0),
+                    grad: 'bg-sky-100 dark:bg-sky-950 border-sky-300 dark:border-sky-700',
+                  },
+                  {
+                    id: 'activity_plan',
+                    Icon: ClipboardList,
+                    si: 'ක්‍රියාකාරකම් සැලැස්ම (Activity Plan)',
+                    en: 'Activity Plan',
+                    ta: 'செயற்பாட்டுத் திட்டம்',
+                    subSi: 'වැඩසටහන් කාලසටහන්, ස්ථාන සහ පිරිවැය ඇස්තමේන්තු',
+                    subEn: 'Scheduled workshops, field programs & cost tracking',
+                    count: String(governanceCounts.activity_plan || 0),
+                    grad: 'bg-emerald-100 dark:bg-emerald-950 border-emerald-300 dark:border-emerald-700',
+                  },
+                  {
+                    id: 'procurement_plan',
+                    Icon: ShoppingCart,
+                    si: 'ප්‍රසම්පාදන සැලැස්ම (Procurement)',
+                    en: 'Procurement Plan',
+                    ta: 'கொள்முதல் திட்டம்',
+                    subSi: 'භාණ්ඩ හා සේවා මිලදී ගැනීම්, ටෙන්ඩර් හා ප්‍රගතිය',
+                    subEn: 'Goods, works & services tenders and budgets',
+                    count: String(governanceCounts.procurement_plan || 0),
+                    grad: 'bg-fuchsia-100 dark:bg-fuchsia-950 border-fuchsia-300 dark:border-fuchsia-700',
+                  },
+                ] as const
+              ).map((card) => {
+                const IconComp = card.Icon;
+                return (
+                  <button
+                    key={card.id}
+                    type="button"
+                    onClick={() => onOpenGovernanceView(card.id)}
+                    className={`rounded-2xl p-4 border-2 text-left flex flex-col justify-between gap-2.5 transition-colors hover:border-purple-600 cursor-pointer ${card.grad}`}
+                  >
+                    <div className="flex items-start justify-between gap-2 w-full">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <div className="w-8 h-8 rounded-xl bg-white dark:bg-slate-900 flex items-center justify-center shrink-0">
+                          <IconComp className="w-4 h-4 text-slate-900 dark:text-slate-100" />
+                        </div>
+                        <span className="font-bold text-xs sm:text-sm text-slate-950 dark:text-slate-50 leading-snug">
+                          {t(lang, card.si, card.en, card.ta)}
+                        </span>
+                      </div>
+                      <span className="font-mono-tabular text-xs font-extrabold text-slate-950 dark:text-slate-100 bg-white dark:bg-slate-900 px-2 py-0.5 rounded-md shrink-0">
+                        {card.count}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-800 dark:text-slate-200 line-clamp-2">
+                      {lang === 'si' ? card.subSi : card.subEn}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            <h3 className="text-base font-bold text-slate-950 dark:text-slate-50">
+              {t(
+                lang,
+                'කාර්යාල මෙහෙයුම් හා පරිපාලන සේවා (Post · Inventory · Maintenance)',
+                'Office Operations & Facility Management',
+                'அலுவலக செயல்பாடுகள் மற்றும் பராமரிப்பு'
+              )}
+            </h3>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+              {(
+                [
+                  {
+                    id: 'post_mail',
+                    Icon: Inbox,
+                    si: 'තැපැල් හා ලේඛන කළමනාකරණය (Post / Mail)',
+                    en: 'Post & Mail Dispatch Registry',
+                    ta: 'தபால் மற்றும் ஆவணப் பதிவேடு',
+                    subSi: 'ලැබෙන සහ යවන ලිපි ලේඛන, ලියාපදිංචි තැපැල් හා පසු විපරම්',
+                    subEn: 'Inward/Outward letters, registered post & routing',
+                    count: String(governanceCounts.post_mail || 0),
+                    grad: 'bg-indigo-100 dark:bg-indigo-950 border-indigo-300 dark:border-indigo-700',
+                  },
+                  {
+                    id: 'inventory',
+                    Icon: Package,
+                    si: 'ඉන්වෙන්ටරි / බඩු බාහිරාදිය ලේඛනය',
+                    en: 'Office Inventory & Assets Register',
+                    ta: 'சரக்கு மற்றும் சொத்துப் பதிவேடு',
+                    subSi: 'පරිගණක, ගෘහභාණ්ඩ, උපකරණ හා කාර්යාල වත්කම් නිරීක්ෂණය',
+                    subEn: 'IT equipment, furniture, asset serials & stock status',
+                    count: String(governanceCounts.inventory || 0),
+                    grad: 'bg-teal-100 dark:bg-teal-950 border-teal-300 dark:border-teal-700',
+                  },
+                  {
+                    id: 'maintenance',
+                    Icon: Wrench,
+                    si: 'නඩත්තු හා අලුත්වැඩියා කටයුතු',
+                    en: 'Maintenance & Repair Log',
+                    ta: 'பராமரிப்பு மற்றும் பழுதுபார்ப்பு',
+                    subSi: 'වාහන, ගොඩනැගිලි, උපකරණ නඩත්තු ඉල්ලීම් හා වියදම්',
+                    subEn: 'Vehicle, building & IT repairs, vendors and cost tracking',
+                    count: String(governanceCounts.maintenance || 0),
+                    grad: 'bg-orange-100 dark:bg-orange-950 border-orange-300 dark:border-orange-700',
+                  },
+                ] as const
+              ).map((card) => {
+                const IconComp = card.Icon;
+                return (
+                  <button
+                    key={card.id}
+                    type="button"
+                    onClick={() => onOpenGovernanceView(card.id)}
+                    className={`rounded-2xl p-4 border-2 text-left flex flex-col justify-between gap-2.5 transition-colors hover:border-purple-600 cursor-pointer ${card.grad}`}
+                  >
+                    <div className="flex items-start justify-between gap-2 w-full">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <div className="w-8 h-8 rounded-xl bg-white dark:bg-slate-900 flex items-center justify-center shrink-0">
+                          <IconComp className="w-4 h-4 text-slate-900 dark:text-slate-100" />
+                        </div>
+                        <span className="font-bold text-xs sm:text-sm text-slate-950 dark:text-slate-50 leading-snug">
+                          {t(lang, card.si, card.en, card.ta)}
+                        </span>
+                      </div>
+                      <span className="font-mono-tabular text-xs font-extrabold text-slate-950 dark:text-slate-100 bg-white dark:bg-slate-900 px-2 py-0.5 rounded-md shrink-0">
+                        {card.count}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-800 dark:text-slate-200 line-clamp-2">
+                      {lang === 'si' ? card.subSi : card.subEn}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
       )}
 
-      {/* Conditional Analytics Body: Single Program Section (03-08, 10-12), Section 09 NGOs, or Beneficiary/Executive Overview */}
-      {sectionProgramAnalytics ? (
-        <div className="space-y-6">
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-4">
-            <div className="rounded-2xl p-4 bg-emerald-50/90 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/70">
-              <p className="text-xs font-semibold text-emerald-900/80 dark:text-emerald-200">
-                {t(lang, 'මුළු වාර්තා', 'Total Records', 'மொத்த பதிவுகள்')}
-              </p>
-              <p className="text-3xl font-bold text-emerald-950 dark:text-emerald-50 font-mono-tabular mt-1">
-                {sectionProgramAnalytics.rows.length}
-              </p>
-            </div>
-            <div className="rounded-2xl p-4 bg-teal-50/90 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800/70">
-              <p className="text-xs font-semibold text-teal-900/80 dark:text-teal-200">
-                {t(lang, 'ක්‍රියාත්මකයි', 'Active', 'செயலில்')}
-              </p>
-              <p className="text-3xl font-bold text-teal-950 dark:text-teal-50 font-mono-tabular mt-1">
-                {sectionProgramAnalytics.statusMap.active}
-              </p>
-            </div>
-            <div className="rounded-2xl p-4 bg-sky-50/90 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800/70">
-              <p className="text-xs font-semibold text-sky-900/80 dark:text-sky-200">
-                {t(lang, 'තහවුරු කළ', 'Verified', 'உறுதிப்படுத்திய')}
-              </p>
-              <p className="text-3xl font-bold text-sky-950 dark:text-sky-50 font-mono-tabular mt-1">
-                {sectionProgramAnalytics.statusMap.verified}
-              </p>
-            </div>
-            <div className="rounded-2xl p-4 bg-amber-50/90 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800/70">
-              <p className="text-xs font-semibold text-amber-900/80 dark:text-amber-200">
-                {t(lang, 'පරීක්ෂාවට', 'Pending', 'நிலுவையில்')}
-              </p>
-              <p className="text-3xl font-bold text-amber-950 dark:text-amber-50 font-mono-tabular mt-1">
-                {sectionProgramAnalytics.statusMap.pending}
-              </p>
-            </div>
-            <div className="rounded-2xl p-4 bg-purple-50/90 dark:bg-purple-950/60 border border-purple-200 dark:border-purple-800/70">
-              <p className="text-xs font-semibold text-purple-900/80 dark:text-purple-200">
-                {t(lang, 'සම්පූර්ණ / යොමු කළ', 'Completed / Ref', 'நிறைவு')}
-              </p>
-              <p className="text-3xl font-bold text-purple-950 dark:text-purple-50 font-mono-tabular mt-1">
-                {sectionProgramAnalytics.statusMap.completed + sectionProgramAnalytics.statusMap.referred}
-              </p>
-            </div>
-          </div>
+      {/* Core DS Branches 01–08 Overview Grid */}
+      {branchCardsData.length > 0 && (
+        <div className="space-y-3">
+          <h3 className="text-base font-bold text-slate-900 dark:text-white">
+            {isExecutiveOversight
+              ? t(
+                  lang,
+                  'ප්‍රධාන කාර්යාල අංශ 08 (Core DS Branches)',
+                  'Core Divisional Secretariat Branches (01–08)',
+                  'பிரதான செயலகப் பிரிவுகள் (01–08)'
+                )
+              : t(lang, 'ඔබට පවරා ඇති කාර්යාල අංශ', 'Your Assigned DS Branches', 'உங்களுக்கு ஒதுக்கப்பட்ட பிரிவுகள்')}
+          </h3>
 
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <section className="lg:col-span-5 glass-surface rounded-2xl p-6 space-y-4">
-              <h4 className="text-sm font-bold text-emerald-950 dark:text-emerald-50">
-                {t(lang, 'වසම් අනුව ව්‍යාප්තිය', 'Top GN Divisions', 'பிரிவு வாரியாக')}
-              </h4>
-              {sectionProgramAnalytics.topGn.length === 0 ? (
-                <p className="text-xs text-emerald-900/65 dark:text-emerald-200/70">
-                  {t(lang, 'මෙම අංශයට තවමත් වාර්තා ඇතුළත් කර නොමැත.', 'No records logged for this section yet.', 'பதிவுகள் இன்னும் இல்லை.')}
-                </p>
-              ) : (
-                <div className="space-y-3">
-                  {sectionProgramAnalytics.topGn.map(([gn, count]) => {
-                    const max = Math.max(1, ...sectionProgramAnalytics.topGn.map((x) => x[1]));
-                    return (
-                      <div key={gn} className="space-y-1">
-                        <div className="flex justify-between text-xs">
-                          <span className="font-medium text-emerald-950 dark:text-emerald-100 truncate pr-2">
-                            {gn}
-                          </span>
-                          <span className="font-mono-tabular font-bold text-emerald-800 dark:text-emerald-300">
-                            {count}
-                          </span>
-                        </div>
-                        <div className="h-2 rounded-full bg-emerald-950/10 dark:bg-emerald-900/50 overflow-hidden">
-                          <div
-                            className="h-full rounded-full bg-emerald-700 dark:bg-emerald-400"
-                            style={{ width: `${Math.round((count / max) * 100)}%` }}
-                          />
-                        </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+            {branchCardsData.map(({ br, recordsCount, totalVal, avgProgressPct, officers, visibleSubs }) => (
+              <div
+                key={br.id}
+                className={`rounded-2xl p-4 border-2 ${br.pastelBg} ${br.pastelBorder} flex flex-col justify-between gap-3 transition-colors hover:border-purple-600`}
+              >
+                <div className="space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDrilldownSearch('');
+                        setDrilldownBranchId(br.id as BranchId);
+                      }}
+                      className="flex-1 min-w-0 text-left group cursor-pointer"
+                    >
+                      <span className="inline-block font-mono-tabular text-[10px] font-extrabold text-purple-900 dark:text-cyan-300 bg-white dark:bg-slate-900 px-2 py-0.5 rounded-md mb-1 border border-slate-200 dark:border-cyan-400/25">
+                        {br.codeNumber || br.id}
+                      </span>
+                      <div className="font-bold text-sm text-slate-900 dark:text-white group-hover:text-purple-800 dark:group-hover:text-cyan-300 transition-colors leading-snug">
+                        <span>{lang === 'si' ? br.shortSi : lang === 'ta' ? br.shortTa : br.shortEn}</span>
+                        <ArrowRight className="w-3.5 h-3.5 inline-block ml-1.5 -mt-0.5 align-middle opacity-75 group-hover:translate-x-0.5 transition-transform" />
                       </div>
-                    );
-                  })}
+                      <p className="text-[11px] font-medium text-slate-700 dark:text-slate-300 mt-0.5">
+                        {lang === 'si' ? br.shortEn : br.shortSi}
+                      </p>
+                    </button>
+                    <span className="font-mono-tabular text-xs font-extrabold text-slate-900 dark:text-white bg-white dark:bg-slate-900 px-2 py-0.5 rounded-md shrink-0 border border-slate-200 dark:border-white/15">
+                      {recordsCount}
+                    </span>
+                  </div>
+
+                  {/* Branch Progress Bar */}
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[10px] font-bold text-slate-800 dark:text-slate-200">
+                      <span>{t(lang, 'අංශයේ ප්‍රගතිය', 'Branch Progress', 'பிரிவு முன்னேற்றம்')}</span>
+                      <span className="font-mono-tabular">{avgProgressPct}%</span>
+                    </div>
+                    <div className="h-1.5 rounded-full bg-white/80 dark:bg-slate-800 overflow-hidden">
+                      <div
+                        className="h-full bg-purple-700 dark:bg-cyan-400 rounded-full"
+                        style={{ width: `${avgProgressPct}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  {totalVal > 0 && (
+                    <p className="text-[11px] font-mono-tabular text-slate-700 dark:text-slate-200">
+                      {t(lang, 'මුළු අගය:', 'Total:', 'மொத்தம்:')} Rs. {totalVal.toLocaleString()}
+                    </p>
+                  )}
+
+                  {visibleSubs.length > 0 && (
+                    <div className="flex flex-wrap gap-1 pt-1">
+                      {visibleSubs.slice(0, 4).map((sub) => (
+                        <button
+                          key={sub.id}
+                          type="button"
+                          onClick={() => onOpenSection(br.id, sub.id)}
+                          className="px-2 py-0.5 rounded-md border text-[10px] font-semibold max-w-[140px] truncate bg-white dark:bg-slate-900 border-slate-300 dark:border-cyan-400/25 text-slate-900 dark:text-slate-100 hover:bg-purple-50 dark:hover:bg-slate-800 cursor-pointer"
+                          title={sub.label}
+                        >
+                          {sub.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
-              )}
-            </section>
 
-            <section className="lg:col-span-7 glass-surface rounded-2xl p-6 space-y-4">
-              <h4 className="text-sm font-bold text-emerald-950 dark:text-emerald-50">
-                {t(lang, 'මෑත කාලීන වාර්තා', 'Recent Section Records', 'சமீபத்திய பதிவுகள்')}
-              </h4>
-              {sectionProgramAnalytics.rows.length === 0 ? (
-                <p className="text-xs text-emerald-900/65 dark:text-emerald-200/70">
-                  {t(lang, 'මෙම අංශයට නව වාර්තා එක් කිරීමට "අංශ දත්ත විවෘත කරන්න" ක්ලික් කරන්න.', 'Click "Open Section Records" above to add or import data.', 'தரவுகளைச் சேர்க்க மேலே உள்ள பொத்தானை அழுத்தவும்.')}
-                </p>
-              ) : (
-                <div className="divide-y divide-emerald-900/10 dark:divide-emerald-800/40 text-xs">
-                  {sectionProgramAnalytics.rows.slice(0, 6).map((r) => (
-                    <div key={r.id} className="py-2.5 flex items-center justify-between gap-3">
-                      <div className="min-w-0">
-                        <p className="font-semibold text-emerald-950 dark:text-emerald-50 truncate">
-                          {r.beneficiaryOrEntityName}
-                        </p>
-                        <p className="text-[11px] text-emerald-900/70 dark:text-emerald-200/75 truncate">
-                          {r.gnDivision} · {r.programDetail}
-                        </p>
-                      </div>
-                      <span className="font-mono-tabular font-semibold text-emerald-800 dark:text-emerald-300 shrink-0">
-                        {r.amountOrMetric}
+                <div className="pt-2 border-t border-slate-900/10 dark:border-white/10 flex items-center justify-between gap-2 text-[10px] text-slate-700 dark:text-slate-300">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDrilldownSearch('');
+                      setDrilldownBranchId(br.id as BranchId);
+                    }}
+                    className="font-bold text-purple-800 dark:text-cyan-300 hover:underline cursor-pointer"
+                  >
+                    {officers.length} {t(lang, 'නිලධාරීන් · විස්තර', 'officers · details', 'உத்தியோகத்தர்')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenSection(br.id)}
+                    className="font-bold px-2 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white hover:bg-purple-50 cursor-pointer"
+                  >
+                    {t(lang, 'විවෘත කරන්න', 'Open', 'திற')}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Assigned Main Subject Sections Overview Grid */}
+      {sectionCardsData.length > 0 && (
+        <div className="space-y-3">
+          <h3 className="text-base font-bold text-slate-900 dark:text-white">
+            {isExecutiveOversight
+              ? t(lang, 'සමාජ සේවා අංශයේ ප්‍රධාන විෂය කොටස් 16', 'All 16 Social Services Subject Sections', 'அனைத்து 16 பிரிவுகளும்')
+              : t(lang, 'ඔබට අදාළ සමාජ සේවා විෂය කොටස්', 'Your Assigned Social Services Sections', 'உங்களுக்கு ஒதுக்கப்பட்ட பிரிவுகள்')}
+          </h3>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          {sectionCardsData.map(({ sec, recordsCount, totalVal, officers, visibleSubs }) => (
+            <div
+              key={sec.id}
+              className={`rounded-2xl p-4 border-2 ${sec.pastelBg} ${sec.pastelBorder} flex flex-col justify-between gap-3 transition-colors hover:border-purple-600`}
+            >
+              <div className="space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onOpenSection(sec.id)}
+                    className="flex-1 min-w-0 text-left font-bold text-sm text-emerald-950 dark:text-emerald-50 hover:underline leading-snug group"
+                  >
+                    <span>{getSectionLabel(sec, lang)}</span>
+                    <ArrowRight className="w-3.5 h-3.5 inline-block ml-1.5 -mt-0.5 align-middle opacity-75 group-hover:translate-x-0.5 transition-transform" />
+                  </button>
+                  <span className="font-mono-tabular text-xs font-extrabold text-emerald-950 dark:text-emerald-100 bg-white/80 dark:bg-emerald-950/60 px-2 py-0.5 rounded-md shrink-0">
+                    {recordsCount}
+                  </span>
+                </div>
+
+                {totalVal > 0 && (
+                  <p className="text-[11px] font-mono-tabular text-emerald-900/80 dark:text-emerald-200/85">
+                    {t(lang, 'මුළු අගය:', 'Total Value:', 'மொத்த மதிப்பு:')} Rs. {totalVal.toLocaleString()}
+                  </p>
+                )}
+
+                {visibleSubs.length > 0 && (
+                  <div className="flex flex-wrap gap-1 pt-1">
+                    {visibleSubs.slice(0, 6).map((sub) => (
+                      <button
+                        key={sub.id}
+                        type="button"
+                        onClick={() => onOpenSection(sec.id, sub.id)}
+                        className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold max-w-[140px] truncate transition-colors ${
+                          sub.isCustomSubSection
+                            ? 'bg-sky-100/90 dark:bg-sky-900/60 border-sky-300 dark:border-sky-600 text-sky-950 dark:text-sky-100 hover:bg-sky-200'
+                            : 'bg-white/85 dark:bg-emerald-950/65 border-emerald-900/12 dark:border-emerald-400/20 text-emerald-950 dark:text-emerald-100 hover:bg-white'
+                        }`}
+                        title={sub.label}
+                      >
+                        {sub.isCustomSubSection ? sub.label : sub.id}
+                      </button>
+                    ))}
+                    {visibleSubs.length > 6 && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenSection(sec.id)}
+                        className="px-2 py-0.5 text-[10px] font-semibold text-emerald-900 dark:text-emerald-200"
+                      >
+                        +{visibleSubs.length - 6} {t(lang, 'තවත්', 'more', 'மேலும்')}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Assigned Officers Mini Strip (Photo above Name) */}
+              {officers.length > 0 && (
+                <div className="pt-2 border-t border-emerald-900/10 dark:border-emerald-400/15 flex flex-wrap gap-3">
+                  {officers.slice(0, 3).map((off) => (
+                    <div key={off.uid} className="flex flex-col items-start gap-1 max-w-[120px]">
+                      {off.photoURL ? (
+                        <img
+                          src={off.photoURL}
+                          alt={off.displayName}
+                          referrerPolicy="no-referrer"
+                          className="w-8 h-8 rounded-lg object-cover border border-emerald-900/15"
+                        />
+                      ) : (
+                        <div className="w-8 h-8 rounded-lg bg-emerald-900/10 dark:bg-emerald-800/50 flex items-center justify-center text-emerald-800 dark:text-emerald-200">
+                          <UserCheck className="w-4 h-4" />
+                        </div>
+                      )}
+                      <span className="text-[10px] font-bold text-emerald-950 dark:text-emerald-50 truncate w-full">
+                        {off.displayName}
+                      </span>
+                      <span className="text-[9px] text-emerald-900/70 dark:text-emerald-200/70 truncate w-full">
+                        {off.designation}
                       </span>
                     </div>
                   ))}
                 </div>
               )}
-            </section>
-          </div>
+            </div>
+          ))}
         </div>
-      ) : activeSectionFilter === '09' ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {(Object.keys(VOLUNTARY_ORG_SCOPES) as (keyof typeof VOLUNTARY_ORG_SCOPES)[]).map((sc) => {
-            const count = voluntaryOrgs.filter((o) => o.registrationScope === sc).length;
-            return (
-              <div
-                key={sc}
-                className="glass-surface rounded-2xl p-5 border border-indigo-200/80 dark:border-indigo-800/50 space-y-2"
-              >
-                <p className="text-xs font-semibold text-indigo-900 dark:text-indigo-200">
-                  {lang === 'si'
-                    ? VOLUNTARY_ORG_SCOPES[sc].authoritySi
-                    : lang === 'ta'
-                    ? VOLUNTARY_ORG_SCOPES[sc].authorityTa
-                    : VOLUNTARY_ORG_SCOPES[sc].authorityEn}
-                </p>
-                <p className="text-3xl font-bold font-mono-tabular text-emerald-950 dark:text-emerald-50">
-                  {count}
-                </p>
-                <p className="text-[11px] text-emerald-900/65 dark:text-emerald-200/75">
-                  {lang === 'si' ? VOLUNTARY_ORG_SCOPES[sc].si : VOLUNTARY_ORG_SCOPES[sc].en}
-                </p>
-              </div>
-            );
-          })}
         </div>
-      ) : (
-        <>
-          {/* KPI Pastel Grid for 01, 02, or Overview */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
-            {(activeSectionFilter === 'all' || activeSectionFilter === '01') && (
-              <button
-                type="button"
-                onClick={() => onNavigateTab('registry')}
-                className="text-left rounded-2xl p-5 bg-emerald-50/90 dark:bg-emerald-950/60 border border-emerald-200/80 dark:border-emerald-800/60 hover:border-emerald-400 transition-colors flex flex-col justify-between gap-4"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-emerald-900/80 dark:text-emerald-200">
-                    {t(lang, 'ආබාධිත පුද්ගලයන්', 'Disabled Citizens', 'மாற்றுத்திறனாளிகள்')}
-                  </span>
-                  <Accessibility className="w-5 h-5 text-emerald-700 dark:text-emerald-300" />
-                </div>
-                <div>
-                  <p className="text-3xl font-bold text-emerald-950 dark:text-emerald-50 font-mono-tabular">
-                    {analytics.disabledCount}
-                  </p>
-                  <p className="text-xs text-emerald-800/75 dark:text-emerald-300/80 mt-1">
-                    {t(lang, 'මුළු ලියාපදිංචි', 'Registered in registry', 'பதிவு செய்யப்பட்டோர்')}
-                  </p>
-                </div>
-              </button>
-            )}
-
-            {(activeSectionFilter === 'all' || activeSectionFilter === '02') && (
-              <button
-                type="button"
-                onClick={() => onNavigateTab('registry')}
-                className="text-left rounded-2xl p-5 bg-teal-50/90 dark:bg-teal-950/60 border border-teal-200/80 dark:border-teal-800/60 hover:border-teal-400 transition-colors flex flex-col justify-between gap-4"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-teal-900/80 dark:text-teal-200">
-                    {t(lang, 'වැඩිහිටි පුද්ගලයන්', 'Elderly Citizens', 'முதியோர்கள்')}
-                  </span>
-                  <Users className="w-5 h-5 text-teal-700 dark:text-teal-300" />
-                </div>
-                <div>
-                  <p className="text-3xl font-bold text-teal-950 dark:text-teal-50 font-mono-tabular">
-                    {analytics.elderlyCount}
-                  </p>
-                  <p className="text-xs text-teal-800/75 dark:text-teal-300/80 mt-1 font-mono-tabular">
-                    {t(lang, `වයස 70+: ${analytics.senior70Plus}`, `Age 70+: ${analytics.senior70Plus}`, `வயது 70+: ${analytics.senior70Plus}`)}
-                  </p>
-                </div>
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() => onNavigateTab('welfare', 'allowance')}
-              className="text-left rounded-2xl p-5 bg-amber-50/90 dark:bg-amber-950/50 border border-amber-200/80 dark:border-amber-800/60 hover:border-amber-400 transition-colors flex flex-col justify-between gap-4"
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-amber-900/80 dark:text-amber-200">
-                  {t(lang, 'දීමනා ලබාදීම', 'Allowances', 'கொடுப்பனவுகள்')}
-                </span>
-                <Banknote className="w-5 h-5 text-amber-700 dark:text-amber-300" />
-              </div>
-              <div>
-                <p className="text-3xl font-bold text-amber-950 dark:text-amber-50 font-mono-tabular">
-                  {analytics.allowancesCount}
-                </p>
-                <p className="text-xs text-amber-900/75 dark:text-amber-200/80 mt-1 font-mono-tabular">
-                  Rs. {analytics.totalAllowanceRs.toLocaleString()}
-                </p>
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onNavigateTab('welfare', 'equipment')}
-              className="text-left rounded-2xl p-5 bg-sky-50/90 dark:bg-sky-950/50 border border-sky-200/80 dark:border-sky-800/60 hover:border-sky-400 transition-colors flex flex-col justify-between gap-4"
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-sky-900/80 dark:text-sky-200">
-                  {t(lang, 'උපකරණ ලබාදීම', 'Assistive Equipment', 'உபகரணங்கள்')}
-                </span>
-                <Package className="w-5 h-5 text-sky-700 dark:text-sky-300" />
-              </div>
-              <div>
-                <p className="text-3xl font-bold text-sky-950 dark:text-sky-50 font-mono-tabular">
-                  {analytics.equipmentCount}
-                </p>
-                <p className="text-xs text-sky-900/75 dark:text-sky-200/80 mt-1">
-                  {t(lang, 'රෝද පුටු, කිහිලිකරු ආදිය', 'Wheelchairs, aids & kits', 'சக்கர நாற்காலி & உபகரணங்கள்')}
-                </p>
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onNavigateTab('welfare', 'housing_aid')}
-              className="text-left rounded-2xl p-5 bg-rose-50/85 dark:bg-rose-950/50 border border-rose-200/80 dark:border-rose-800/60 hover:border-rose-400 transition-colors flex flex-col justify-between gap-4"
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-rose-900/80 dark:text-rose-200">
-                  {t(lang, 'නිවාස ආධාර', 'Housing Aid', 'வீட்டுவசதி')}
-                </span>
-                <Home className="w-5 h-5 text-rose-700 dark:text-rose-300" />
-              </div>
-              <div>
-                <p className="text-3xl font-bold text-rose-950 dark:text-rose-50 font-mono-tabular">
-                  {analytics.housingCount}
-                </p>
-                <p className="text-xs text-rose-900/75 dark:text-rose-200/80 mt-1 font-mono-tabular">
-                  Rs. {analytics.totalHousingRs.toLocaleString()}
-                </p>
-              </div>
-            </button>
-          </div>
-
-          {/* Analytical Breakdown Grid */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <section className="lg:col-span-6 glass-surface rounded-2xl p-6 space-y-5">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h3 className="text-base font-bold text-emerald-950 dark:text-emerald-50">
-                    {t(lang, 'ආබාධිත භාවය අනුව වර්ගීකරණය', 'Disability & Category Distribution', 'வகை வாரியான பகுப்பாய்வு')}
-                  </h3>
-                  <p className="text-xs text-emerald-900/65 dark:text-emerald-200/75">
-                    {t(lang, 'ලියාපදිංචි පුද්ගලයන්ගේ සැබෑ දත්ත විශ්ලේෂණය', 'Live breakdown from beneficiary register', 'நேரடிப் பதிவு பகுப்பாய்வு')}
-                  </p>
-                </div>
-                <span className="text-xs font-mono-tabular text-emerald-800 dark:text-emerald-300 font-semibold">
-                  {analytics.activeBensCount} {t(lang, 'දෙනෙක්', 'total', 'மொத்தம்')}
-                </span>
-              </div>
-
-              {analytics.disabilityBreakdown.length === 0 ? (
-                <div className="py-10 text-center text-sm text-emerald-900/65 dark:text-emerald-200/75 space-y-3">
-                  <p>
-                    {t(
-                      lang,
-                      'දත්ත විශ්ලේෂණය කිරීමට ප්‍රතිලාභීන් ඇතුළත් කරන්න හෝ Google Sheet සම්බන්ධ කරන්න.',
-                      'Add beneficiaries or import your Google Sheet to view analytics.',
-                      'பகுப்பாய்வைப் பார்க்க தரவைச் சேர்க்கவும் அல்லது Google Sheet இணைக்கவும்.'
-                    )}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => onNavigateTab('sheets')}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-900 dark:bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-800 transition-colors"
-                  >
-                    <span>{t(lang, 'Google Sheet සම්බන්ධ කරන්න', 'Connect Google Sheet', 'Sheet இணைக்க')}</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ) : (
-                <div className="space-y-3.5">
-                  {analytics.disabilityBreakdown.map(([label, count]) => {
-                    const pct = Math.round((count / maxDisability) * 100);
-                    return (
-                      <div key={label} className="space-y-1.5">
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="font-medium text-emerald-950 dark:text-emerald-100 truncate pr-3">
-                            {label}
-                          </span>
-                          <span className="font-mono-tabular font-semibold text-emerald-800 dark:text-emerald-300 shrink-0">
-                            {count}
-                          </span>
-                        </div>
-                        <div className="h-2.5 w-full rounded-full bg-emerald-950/8 dark:bg-emerald-900/50 overflow-hidden">
-                          <div
-                            className="h-full rounded-full bg-gradient-to-r from-emerald-800 to-emerald-500 dark:from-emerald-500 dark:to-teal-300 transition-all duration-300"
-                            style={{ width: `${pct}%` }}
-                          />
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
-
-            <section className="lg:col-span-6 glass-surface rounded-2xl p-6 space-y-5">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h3 className="text-base font-bold text-emerald-950 dark:text-emerald-50">
-                    {t(lang, 'ග්‍රාම නිලධාරී වසම් අනුව ව්‍යාප්තිය', 'Grama Niladhari Division Coverage', 'கிராம சேவகர் பிரிவு பரவல்')}
-                  </h3>
-                  <p className="text-xs text-emerald-900/65 dark:text-emerald-200/75">
-                    {t(lang, 'ප්‍රාදේශීය ලේකම් කොට්ඨාසයේ ඉහළම වසම්', 'Top divisions by registered cases', 'அதிக பதிவுகள் கொண்ட பிரிவுகள்')}
-                  </p>
-                </div>
-                <span className="text-xs font-mono-tabular text-emerald-800 dark:text-emerald-300 font-semibold">
-                  {analytics.gnBreakdown.length} {t(lang, 'වසම්', 'divisions', 'பிரிவுகள்')}
-                </span>
-              </div>
-
-              {analytics.gnBreakdown.length === 0 ? (
-                <div className="py-10 text-center text-sm text-emerald-900/65 dark:text-emerald-200/75">
-                  {t(lang, 'තවමත් වසම් දත්ත නොමැත.', 'No division records loaded yet.', 'தரவுகள் இன்னும் இல்லை.')}
-                </div>
-              ) : (
-                <div className="space-y-3.5">
-                  {analytics.gnBreakdown.map(([gn, count]) => {
-                    const pct = Math.round((count / maxGn) * 100);
-                    return (
-                      <div key={gn} className="space-y-1.5">
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="font-medium text-emerald-950 dark:text-emerald-100 truncate pr-3">
-                            {gn}
-                          </span>
-                          <span className="font-mono-tabular font-semibold text-teal-800 dark:text-teal-300 shrink-0">
-                            {count}
-                          </span>
-                        </div>
-                        <div className="h-2.5 w-full rounded-full bg-teal-950/8 dark:bg-teal-900/50 overflow-hidden">
-                          <div
-                            className="h-full rounded-full bg-gradient-to-r from-teal-700 to-emerald-400 dark:from-teal-500 dark:to-emerald-300 transition-all duration-300"
-                            style={{ width: `${pct}%` }}
-                          />
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
-          </div>
-
-          {/* Demographics & Voluntary Orgs Summary */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            <section className="glass-surface rounded-2xl p-6 space-y-4">
-              <h3 className="text-sm font-bold text-emerald-950 dark:text-emerald-50">
-                {t(lang, 'ස්ත්‍රී / පුරුෂ අනුපාතය', 'Gender Breakdown', 'பாலினப் பகுப்பாய்வு')}
-              </h3>
-              <div className="grid grid-cols-2 gap-4">
-                <div className="rounded-xl bg-emerald-50/80 dark:bg-emerald-950/60 border border-emerald-200/70 dark:border-emerald-800/60 p-4">
-                  <p className="text-xs text-emerald-800 dark:text-emerald-300">
-                    {t(lang, 'පුරුෂ (Male)', 'Male', 'ஆண்')}
-                  </p>
-                  <p className="text-2xl font-bold text-emerald-950 dark:text-emerald-50 font-mono-tabular mt-1">
-                    {analytics.male}
-                  </p>
-                </div>
-                <div className="rounded-xl bg-teal-50/80 dark:bg-teal-950/60 border border-teal-200/70 dark:border-teal-800/60 p-4">
-                  <p className="text-xs text-teal-800 dark:text-teal-300">
-                    {t(lang, 'ස්ත්‍රී (Female)', 'Female', 'பெண்')}
-                  </p>
-                  <p className="text-2xl font-bold text-teal-950 dark:text-teal-50 font-mono-tabular mt-1">
-                    {analytics.female}
-                  </p>
-                </div>
-              </div>
-            </section>
-
-            <section className="glass-surface rounded-2xl p-6 space-y-4">
-              <h3 className="text-sm font-bold text-emerald-950 dark:text-emerald-50">
-                {t(lang, 'වයස් කාණ්ඩ විශ්ලේෂණය', 'Age Demographics', 'வயதுப் பகுப்பாய்வு')}
-              </h3>
-              <div className="grid grid-cols-2 gap-2.5 text-xs">
-                <div className="flex items-center justify-between p-2.5 rounded-lg bg-white/70 dark:bg-emerald-950/60 border border-emerald-900/10 dark:border-emerald-700/40">
-                  <span className="text-emerald-900/75 dark:text-emerald-200/80">0–17 yrs</span>
-                  <span className="font-mono-tabular font-bold text-emerald-950 dark:text-emerald-50">
-                    {analytics.youth}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between p-2.5 rounded-lg bg-white/70 dark:bg-emerald-950/60 border border-emerald-900/10 dark:border-emerald-700/40">
-                  <span className="text-emerald-900/75 dark:text-emerald-200/80">18–59 yrs</span>
-                  <span className="font-mono-tabular font-bold text-emerald-950 dark:text-emerald-50">
-                    {analytics.adult}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between p-2.5 rounded-lg bg-white/70 dark:bg-emerald-950/60 border border-emerald-900/10 dark:border-emerald-700/40">
-                  <span className="text-emerald-900/75 dark:text-emerald-200/80">60–69 yrs</span>
-                  <span className="font-mono-tabular font-bold text-emerald-950 dark:text-emerald-50">
-                    {analytics.preSenior}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between p-2.5 rounded-lg bg-amber-50/90 dark:bg-amber-950/50 border border-amber-200/80 dark:border-amber-800/60">
-                  <span className="text-amber-900 dark:text-amber-200 font-medium">70+ yrs</span>
-                  <span className="font-mono-tabular font-bold text-amber-950 dark:text-amber-50">
-                    {analytics.senior70Plus}
-                  </span>
-                </div>
-              </div>
-            </section>
-
-            <section className="glass-surface rounded-2xl p-6 flex flex-col justify-between gap-4">
-              <div className="flex items-start justify-between">
-                <div>
-                  <h3 className="text-sm font-bold text-emerald-950 dark:text-emerald-50">
-                    {t(lang, 'ස්වේච්ඡා සංවිධාන (Act 1980/31)', 'Voluntary Orgs (NGOs)', 'தொண்டு அமைப்புகள்')}
-                  </h3>
-                  <p className="text-xs text-emerald-900/65 dark:text-emerald-200/75 mt-0.5">
-                    {t(lang, 'ලියාපදිංචි සංවිධාන සහ Circular 06', 'Registered NGOs & annual audits', 'பதிவு மற்றும் வருடாந்த தணிக்கை')}
-                  </p>
-                </div>
-                <Building2 className="w-5 h-5 text-emerald-700 dark:text-emerald-300" />
-              </div>
-              <div className="flex items-baseline justify-between">
-                <span className="text-3xl font-bold text-emerald-950 dark:text-emerald-50 font-mono-tabular">
-                  {voluntaryOrgs.length}
-                </span>
-                {(isExecutiveOversight || assignedSections.includes('09')) && (
-                  <button
-                    type="button"
-                    onClick={() => onNavigateTab('orgs')}
-                    className="text-xs font-semibold text-emerald-800 dark:text-emerald-300 hover:underline inline-flex items-center gap-1"
-                  >
-                    <span>{t(lang, 'සංවිධාන බලන්න', 'Open NGO Registry', 'அமைப்புகளைத் திற')}</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-            </section>
-          </div>
-        </>
       )}
 
-      {/* Accessible Section Directory Grid with Assigned Officer Avatars */}
-      <section className="glass-surface rounded-2xl p-6 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="text-base font-bold text-emerald-950 dark:text-emerald-50">
-              {isExecutiveOversight
-                ? t(
-                    lang,
-                    'මාතර කඩවත්සතර ප්‍රාදේශීය ලේකම් කාර්යාලයේ සමාජ සේවා අංශ 12',
-                    'Matara Kadawathsathara DS — All 12 Social Service Divisions',
-                    'மாத்தறை கடவத் சதர பிரதேச செயலகம் — 12 பிரிவுகள்'
-                  )
-                : t(
-                    lang,
-                    'ඔබට අවසර ඇති සමාජ සේවා අංශ',
-                    'Your Assigned Social Service Divisions',
-                    'உங்களுக்கு ஒதுக்கப்பட்ட பிரிவுகள்'
+      {/* Enter My Progress Modal */}
+      {showProgressModal && (
+        <div className="fixed inset-0 z-50 bg-emerald-950/45 backdrop-blur-sm flex items-center justify-center p-4 no-print">
+          <form
+            onSubmit={handleSaveProgress}
+            className="glass-surface max-w-lg w-full rounded-2xl p-6 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto"
+          >
+            <div className="flex items-center justify-between border-b border-emerald-900/10 dark:border-emerald-400/15 pb-3">
+              <h3 className="font-bold text-base text-emerald-950 dark:text-emerald-50">
+                {t(
+                  lang,
+                  'නිලධාරී කාර්ය සාධනය සහ ප්‍රගතිය ඇතුළත් කරන්න',
+                  'Log Officer Performance & Work Progress',
+                  'உத்தியோகத்தர் முன்னேற்றத்தைப் பதிவு செய்க'
+                )}
+              </h3>
+              <button type="button" onClick={() => setShowProgressModal(false)}>
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-semibold mb-1 text-emerald-900/80 dark:text-emerald-200">
+                  {t(lang, 'ප්‍රධාන විෂය කොටස', 'Subject Section', 'பிரிவு')}
+                </label>
+                <select
+                  value={pSectionId}
+                  onChange={(e) => {
+                    const sec = e.target.value as WorkspaceSectionId;
+                    setPSectionId(sec);
+                    setPSubSectionId('main');
+                  }}
+                  className="glass-input w-full px-3 py-2 rounded-xl text-xs"
+                >
+                  {visibleBranches.length > 0 && (
+                    <optgroup label={t(lang, 'ප්‍රධාන කාර්යාල අංශ (01–08)', 'Core DS Branches', 'பிரதான பிரிவுகள்')}>
+                      {visibleBranches.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {getSectionLabel(b, lang)}
+                        </option>
+                      ))}
+                    </optgroup>
                   )}
-            </h3>
-            <p className="text-xs text-emerald-900/65 dark:text-emerald-200/75">
-              {t(
-                lang,
-                'එක් එක් අංශයේ වාර්තා සහ පත් කළ නිලධාරීන් බැලීමට ක්ලික් කරන්න.',
-                'Select any division to view its analytics, assigned officers, or open its records.',
-                'பகுப்பாய்வு மற்றும் உத்தியோகத்தர்களைப் பார்க்க பிரிவைத் தேர்ந்தெடுக்கவும்.'
+                  {visibleSections.length > 0 && (
+                    <optgroup label={t(lang, 'සමාජ සේවා විෂය කොටස් (01–16)', 'Social Services Sections', 'சமூக சேவைப் பிரிவுகள்')}>
+                      {visibleSections.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {getSectionLabel(s, lang)}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                </select>
+              </div>
+
+              {modalSubSections.length > 0 && (
+                <div>
+                  <label className="block text-[11px] font-semibold mb-1 text-emerald-900/80 dark:text-emerald-200">
+                    {t(lang, 'උප කොටස', 'Sub-Section', 'துணைப் பிரிவு')}
+                  </label>
+                  <select
+                    value={pSubSectionId}
+                    onChange={(e) => setPSubSectionId(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-emerald-900/15 dark:border-emerald-400/20 bg-white dark:bg-emerald-950/80 text-xs"
+                  >
+                    <option value="main">{t(lang, 'පොදු / සියල්ල', 'General', 'பொதுவானது')}</option>
+                    {modalSubSections.map((sub) => (
+                      <option key={sub.id} value={sub.id}>
+                        {sub.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               )}
-            </p>
-          </div>
-          <HeartHandshake className="w-5 h-5 text-emerald-700 dark:text-emerald-300" />
-        </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 text-xs">
-          {accessibleSections.map((sec) => {
-            const count = getCountForSection(sec.id);
-            const officers = getOfficersForSection(sec.id);
-            const sheetDocKey =
-              sec.id === '01' || sec.id === '02' ? 'sheet_config' : `section_${sec.id}`;
-            const hasSheet = Boolean(
-              allSheetSettings[sheetDocKey]?.spreadsheetId ||
-                allSheetSettings[sheetDocKey]?.appsScriptUrl
-            );
+              <div>
+                <label className="block text-[11px] font-semibold mb-1 text-emerald-900/80 dark:text-emerald-200">
+                  {t(lang, 'වර්ෂය (Year)', 'Year', 'ஆண்டு')}
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={pYear}
+                  onChange={(e) => setPYear(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-emerald-900/15 dark:border-emerald-400/20 bg-white dark:bg-emerald-950/80 text-xs font-mono-tabular"
+                />
+              </div>
 
-            return (
-              <div
-                key={sec.id}
-                className={`rounded-2xl p-4 border transition-colors flex flex-col justify-between gap-3 ${sec.pastelBg} ${sec.pastelBorder}`}
+              <div>
+                <label className="block text-[11px] font-semibold mb-1 text-emerald-900/80 dark:text-emerald-200">
+                  {t(lang, 'මාසය (Month)', 'Month', 'மாதம்')}
+                </label>
+                <select
+                  value={pMonth}
+                  onChange={(e) => setPMonth(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-emerald-900/15 dark:border-emerald-400/20 bg-white dark:bg-emerald-950/80 text-xs"
+                >
+                  {MONTH_OPTIONS.map((m) => (
+                    <option key={m.value} value={m.value}>
+                      {m[lang]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-semibold mb-1 text-emerald-900/80 dark:text-emerald-200">
+                {t(lang, 'කාර්යයේ නම / ඉලක්කය *', 'Task / Deliverable Title *', 'பணி தலைப்பு *')}
+              </label>
+              <input
+                type="text"
+                required
+                value={pTaskTitle}
+                onChange={(e) => setPTaskTitle(e.target.value)}
+                placeholder={t(lang, 'උදා: දහම් පාසල් ගුරු දීමනා වාර්තා සැකසීම', 'e.g., Monthly allowance file processing', 'பணி விவரம்')}
+                className="w-full px-3 py-2 rounded-xl border border-emerald-900/15 dark:border-emerald-400/20 bg-white dark:bg-emerald-950/80 text-xs"
+              />
+            </div>
+
+            <div className="grid grid-cols-3 gap-3">
+              <div>
+                <label className="block text-[11px] font-semibold mb-1 text-emerald-900/80 dark:text-emerald-200">
+                  {t(lang, 'ඉලක්කය (Target)', 'Target Qty', 'இலக்கு')}
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={pTarget}
+                  onChange={(e) => setPTarget(Number(e.target.value))}
+                  className="w-full px-3 py-2 rounded-xl border border-emerald-900/15 dark:border-emerald-400/20 bg-white dark:bg-emerald-950/80 text-xs font-mono-tabular"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold mb-1 text-emerald-900/80 dark:text-emerald-200">
+                  {t(lang, 'සම්පූර්ණ කළ (Done)', 'Completed', 'முடிந்தது')}
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={pCompleted}
+                  onChange={(e) => setPCompleted(Number(e.target.value))}
+                  className="w-full px-3 py-2 rounded-xl border border-emerald-900/15 dark:border-emerald-400/20 bg-white dark:bg-emerald-950/80 text-xs font-mono-tabular"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold mb-1 text-emerald-900/80 dark:text-emerald-200">
+                  {t(lang, 'තත්ත්වය', 'Status', 'நிலை')}
+                </label>
+                <select
+                  value={pStatus}
+                  onChange={(e) => setPStatus(e.target.value as ProgressStatus)}
+                  className="w-full px-3 py-2 rounded-xl border border-emerald-900/15 dark:border-emerald-400/20 bg-white dark:bg-emerald-950/80 text-xs"
+                >
+                  {Object.entries(PROGRESS_STATUS_LABELS).map(([k, v]) => (
+                    <option key={k} value={k}>
+                      {v[lang]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-semibold mb-1 text-emerald-900/80 dark:text-emerald-200">
+                {t(lang, 'සටහන් / විස්තර', 'Remarks', 'குறிப்புகள்')}
+              </label>
+              <textarea
+                rows={2}
+                value={pRemarks}
+                onChange={(e) => setPRemarks(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-emerald-900/15 dark:border-emerald-400/20 bg-white dark:bg-emerald-950/80 text-xs"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowProgressModal(false)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold bg-emerald-900/5 dark:bg-emerald-900/40"
               >
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono-tabular font-bold text-emerald-900 dark:text-emerald-200">
-                      {sec.id} · {count}
-                    </span>
-                    {hasSheet && (
-                      <span
-                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-800 dark:text-emerald-300"
-                        title="Google Sheet Connected"
-                      >
-                        <FileSpreadsheet className="w-3.5 h-3.5" />
-                        Sheet
-                      </span>
-                    )}
-                  </div>
-                  <p className="font-bold text-sm text-emerald-950 dark:text-emerald-50">
-                    {lang === 'si' ? sec.labelSi : lang === 'ta' ? sec.labelTa : sec.labelEn}
+                {t(lang, 'අවලංගු කරන්න', 'Cancel', 'ரத்து செய்')}
+              </button>
+              <button
+                type="submit"
+                disabled={savingProg}
+                className="px-4 py-2 rounded-xl text-xs font-semibold bg-emerald-900 dark:bg-emerald-600 text-white hover:bg-emerald-800"
+              >
+                {savingProg
+                  ? t(lang, 'සුරකිමින්...', 'Saving...', 'சேமிக்கிறது...')
+                  : t(lang, 'ප්‍රගතිය සුරකින්න', 'Submit Progress', 'முன்னேற்றத்தைச் சேமிக்கவும்')}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Branch Drill-Down Modal (Officers Progress + Searchable Branch Records) */}
+      {drilldownBranchId && (() => {
+        const entry = branchCardsData.find((b) => b.br.id === drilldownBranchId);
+        if (!entry) return null;
+        const q = drilldownSearch.trim().toLowerCase();
+        const filteredBranchRecs = entry.records.filter(
+          (r) =>
+            !q ||
+            (r.titleOrName || '').toLowerCase().includes(q) ||
+            (r.referenceNo || '').toLowerCase().includes(q) ||
+            (r.nicOrRegNo || '').toLowerCase().includes(q) ||
+            (r.submittedByName || '').toLowerCase().includes(q)
+        );
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-950/55 flex items-center justify-center p-4 no-print">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 max-w-4xl w-full rounded-2xl p-6 space-y-5 max-h-[90vh] overflow-y-auto">
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3">
+                <div>
+                  <span className="inline-block font-mono-tabular text-[10px] font-extrabold px-2 py-0.5 rounded bg-purple-100 dark:bg-purple-900 text-purple-900 dark:text-purple-100 mb-1">
+                    {entry.br.codeNumber}
+                  </span>
+                  <h3 className="text-lg font-extrabold text-slate-950 dark:text-white">
+                    {lang === 'si' ? entry.br.shortSi : lang === 'ta' ? entry.br.shortTa : entry.br.shortEn}
+                  </h3>
+                  <p className="text-xs text-slate-600 dark:text-slate-300">
+                    {t(lang, 'අංශයේ ප්‍රගතිය', 'Branch Progress', 'முன்னேற்றம்')}: <strong>{entry.avgProgressPct}%</strong> ·{' '}
+                    {entry.officers.length} {t(lang, 'නිලධාරීන්', 'officers', 'உத்தியோகத்தர்கள்')} ·{' '}
+                    {entry.recordsCount} {t(lang, 'වාර්තා', 'records', 'பதிவுகள்')}
                   </p>
                 </div>
-
-                {/* Officer Avatars Preview */}
-                <div className="flex items-center justify-between gap-2 pt-2 border-t border-emerald-900/10 dark:border-emerald-700/40">
-                  <div className="flex items-center gap-2 min-w-0">
-                    {officers.length > 0 ? (
-                      <>
-                        <div className="flex -space-x-2 shrink-0">
-                          {officers.slice(0, 3).map((off) =>
-                            off.photoURL ? (
-                              <img
-                                key={off.uid}
-                                src={off.photoURL}
-                                alt={off.displayName}
-                                referrerPolicy="no-referrer"
-                                className="w-7 h-7 rounded-full object-cover ring-2 ring-white dark:ring-emerald-950"
-                              />
-                            ) : (
-                              <div
-                                key={off.uid}
-                                className="w-7 h-7 rounded-full bg-emerald-900 text-amber-200 text-[10px] font-bold flex items-center justify-center ring-2 ring-white dark:ring-emerald-950"
-                              >
-                                {(off.displayName || 'O').slice(0, 2).toUpperCase()}
-                              </div>
-                            )
-                          )}
-                        </div>
-                        <span className="text-[11px] font-medium text-emerald-900/80 dark:text-emerald-200/85 truncate">
-                          {officers[0].displayName}
-                          {officers.length > 1 ? ` +${officers.length - 1}` : ''}
-                        </span>
-                      </>
-                    ) : (
-                      <span className="text-[11px] text-emerald-900/55 dark:text-emerald-200/60">
-                        {t(lang, 'නිලධාරීන් පත් කර නැත', 'Unassigned', 'ஒதுக்கப்படவில்லை')}
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => setSelectedSection(sec.id)}
-                      className="px-2.5 py-1 rounded-lg bg-white/80 dark:bg-emerald-950/70 border border-emerald-900/15 dark:border-emerald-700/50 text-[11px] font-semibold text-emerald-950 dark:text-emerald-100 hover:bg-white"
-                    >
-                      {t(lang, 'විශ්ලේෂණ', 'Stats', 'பகுப்பாய்வு')}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onNavigateTab(sec.targetTab, undefined, sec.programModule)
-                      }
-                      className="px-2.5 py-1 rounded-lg bg-emerald-900 dark:bg-emerald-600 text-[11px] font-semibold text-white hover:bg-emerald-800"
-                    >
-                      {t(lang, 'විවෘත', 'Open', 'திற')}
-                    </button>
-                  </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const targetId = entry.br.id;
+                      setDrilldownBranchId(null);
+                      onOpenSection(targetId);
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-purple-700 text-white text-xs font-bold hover:bg-purple-800 cursor-pointer"
+                  >
+                    {t(lang, 'සම්පූර්ණ අංශය විවෘත කරන්න', 'Open Full Branch Workspace', 'முழுப் பிரிவைத் திற')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDrilldownBranchId(null)}
+                    className="p-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
                 </div>
               </div>
-            );
-          })}
-        </div>
-      </section>
+
+              {/* Branch Officers Progress Strip */}
+              <div className="space-y-2">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                  {t(lang, 'අංශයේ නිලධාරීන්ගේ ප්‍රගතිය', 'Officers in this Branch', 'பிரிவு உத்தியோகத்தர்கள்')}
+                </h4>
+                {entry.officers.length === 0 ? (
+                  <p className="text-xs text-slate-500">{t(lang, 'නිලධාරීන් තවම පවරා නොමැත.', 'No active officers assigned.', 'உத்தியோகத்தர்கள் இல்லை.')}</p>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                    {entry.officers.map((off) => {
+                      const offLogs = officerProgress.filter((p) => p.officerUid === off.uid);
+                      const offPct =
+                        offLogs.length > 0
+                          ? Math.round(offLogs.reduce((acc, l) => acc + (l.progressPercent || 0), 0) / offLogs.length)
+                          : 0;
+                      const offRecsCount = entry.records.filter((r) => r.submittedByUid === off.uid).length;
+                      return (
+                        <button
+                          key={off.uid}
+                          type="button"
+                          onClick={() => setDrilldownSearch(off.displayName)}
+                          className="text-left p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 hover:border-purple-600 cursor-pointer space-y-1.5"
+                        >
+                          <p className="text-xs font-bold text-slate-900 dark:text-white truncate">{off.displayName}</p>
+                          <p className="text-[10px] text-slate-600 dark:text-slate-300 truncate">{off.designation}</p>
+                          <div className="flex items-center justify-between text-[10px] font-bold">
+                            <span className="text-purple-700 dark:text-cyan-300 font-mono-tabular">{offPct}%</span>
+                            <span className="text-slate-600 dark:text-slate-300">{offRecsCount} {t(lang, 'වාර්තා', 'records', 'பதிவுகள்')}</span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Searchable Branch Records */}
+              <div className="space-y-2.5">
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={drilldownSearch}
+                    onChange={(e) => setDrilldownSearch(e.target.value)}
+                    placeholder={t(
+                      lang,
+                      'වාර්තා, NIC, නිලධාරී නම හෝ යොමු අංකය සොයන්න...',
+                      'Search branch records, NIC, officer name, or reference...',
+                      'பதிவுகள், NIC அல்லது பெயர் தேடுக...'
+                    )}
+                    className="glass-input w-full pl-9 pr-3 py-2 rounded-xl text-xs"
+                  />
+                </div>
+
+                {filteredBranchRecs.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-4 text-center">
+                    {t(lang, 'වාර්තා හමු නොවීය.', 'No matching branch records found.', 'பதிவுகள் இல்லை.')}
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto border border-slate-200 dark:border-slate-700 rounded-xl">
+                    <table className="w-full text-left text-xs border-collapse">
+                      <thead>
+                        <tr className="bg-slate-50 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300">
+                          <th className="py-2 px-3">{t(lang, 'යොමු අංකය', 'Ref No', 'இல.')}</th>
+                          <th className="py-2 px-3">{t(lang, 'මාතෘකාව / නම', 'Title / Name', 'தலைப்பு')}</th>
+                          <th className="py-2 px-3">{t(lang, 'නිලධාරියා', 'Officer', 'உத்தியோகத்தர்')}</th>
+                          <th className="py-2 px-3">{t(lang, 'දිනය', 'Date', 'திகதி')}</th>
+                          <th className="py-2 px-3">{t(lang, 'තත්ත්වය', 'Status', 'நிலை')}</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                        {filteredBranchRecs.slice(0, 40).map((r) => (
+                          <tr key={r.id}>
+                            <td className="py-2 px-3 font-mono-tabular">{r.referenceNo || '—'}</td>
+                            <td className="py-2 px-3 font-semibold text-slate-900 dark:text-white">{r.titleOrName}</td>
+                            <td className="py-2 px-3 text-slate-700 dark:text-slate-300">{r.submittedByName}</td>
+                            <td className="py-2 px-3 font-mono-tabular text-slate-600 dark:text-slate-300">{r.recordDate}</td>
+                            <td className="py-2 px-3 capitalize">{r.status}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      <ConfirmDialog
+        open={Boolean(confirmDelete)}
+        lang={lang}
+        title={t(lang, 'ප්‍රගති සටහන මකන්නද?', 'Delete Progress Entry?', 'பதிவை நீக்கவா?')}
+        description={confirmDelete ? `${confirmDelete.taskTitle} (${confirmDelete.officerName})` : ''}
+        confirmLabel={t(lang, 'මකන්න', 'Delete', 'நீக்கு')}
+        cancelLabel={t(lang, 'අවලංගු කරන්න', 'Cancel', 'ரத்து செய்')}
+        variant="danger"
+        loading={deleting}
+        onCancel={() => setConfirmDelete(null)}
+        onConfirm={async () => {
+          if (!confirmDelete) return;
+          setDeleting(true);
+          try {
+            await onDeleteProgress(confirmDelete);
+            setConfirmDelete(null);
+          } finally {
+            setDeleting(false);
+          }
+        }}
+      />
     </div>
   );
 };

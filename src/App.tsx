@@ -1,24 +1,55 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
+  BarChart3,
+  BookOpen,
+  Building2,
+  CalendarCheck,
   Camera,
   Check,
+  ChevronDown,
+  ChevronRight,
+  ClipboardCheck,
+  ClipboardList,
+  Compass,
+  FileSpreadsheet,
+  FolderKanban,
+  FolderOpen,
+  HeartHandshake,
+  Inbox,
   KeyRound,
+  Layers,
   LogOut,
+  Menu,
   Moon,
+  Package,
   RefreshCw,
+  Shield,
+  ShoppingCart,
   Sun,
+  Upload,
   UserCircle2,
+  Users,
+  Wrench,
   X,
 } from 'lucide-react';
 import {
+  AdminReportChapter,
   AppLanguage,
   AuditLogEntry,
   Beneficiary,
-  DivisionProgramModule,
-  DivisionProgramRecord,
+  BranchId,
+  ExternalAppsConfig,
+  GovernanceModuleId,
+  GovernancePlanRecord,
+  OfficerProgress,
+  ProgressStatus,
+  SectionFieldDefinition,
   SectionId,
+  SectionSchema,
   StaffMember,
+  SubjectRecord,
+  SubSectionId,
   SuperAdminRecord,
   SystemSetting,
   ThemeMode,
@@ -26,6 +57,7 @@ import {
   WelfareActivity,
   WelfareCategory,
   WelfareStatus,
+  WorkspaceSectionId,
 } from './types';
 import {
   changeCurrentUserPassword,
@@ -37,47 +69,80 @@ import {
   signInBasicGoogle,
   signInWithEmail,
   signInWithGoogleWorkspace,
+  signInWithNic,
   signOutUser,
   subscribeToAuth,
 } from './services/firebase';
 import {
   addSuperAdmin,
+  batchCreateGovernancePlans,
+  batchCreateSubjectRecords,
+  batchDeleteGovernancePlans,
   batchImportBeneficiaries,
   BeneficiaryInput,
   createBeneficiary,
   createDivisionProgram,
+  createGovernancePlan,
+  createOfficerProgress,
   createStaffProfileByAdmin,
+  createSubjectRecord,
   createVoluntaryOrg,
   createWelfareActivity,
+  deleteAdminReportChapter,
   deleteBeneficiary,
-  deleteDivisionProgram,
+  deleteGovernancePlan,
+  deleteOfficerProgress,
+  deleteSectionSchema,
   deleteStaffMember,
+  deleteSubjectRecord,
   deleteVoluntaryOrg,
   deleteWelfareActivity,
-  DivisionProgramInput,
+  getExternalAppsConfig,
+  GovernancePlanInput,
+  handoverSystemAdminRole,
+  listAdminReportChapters,
   listAllSheetSettings,
   listAuditLogs,
   listBeneficiaries,
-  listDivisionPrograms,
+  listGovernancePlans,
+  listOfficerProgress,
+  listSectionSchemas,
   listStaffMembers,
+  listSubjectRecords,
   listSuperAdmins,
   listVoluntaryOrgs,
   listWelfareActivities,
   logAuditAction,
+  OfficerProgressInput,
   removeSuperAdmin,
   ResolvedIdentity,
   resolveUserIdentity,
+  saveAdminReportChapter,
+  saveExternalAppsConfig,
+  saveSectionSchema,
   saveSheetSetting,
+  SubjectRecordInput,
   updateBeneficiary,
-  updateDivisionProgram,
-  updateOwnPhotoUrl,
+  updateGovernancePlan,
+  updateOfficerProgress,
+  updateOwnProfile,
   updateStaffMember,
+  updateSubjectRecord,
   updateVoluntaryOrg,
   updateWelfareActivity,
   VoluntaryOrgInput,
   WelfareInput,
 } from './services/firestoreService';
-import { MATARA_GN_DIVISIONS, STAFF_ROLE_LABELS } from './utils/sriLankaUtils';
+import {
+  DS_BRANCHES_8,
+  getCombinedSubSections,
+  getSectionLabel,
+  isSyntheticNicEmail,
+  MATARA_GN_DIVISIONS,
+  SERVICE_SECTIONS_16,
+  STAFF_ROLE_LABELS,
+} from './utils/sriLankaUtils';
+import { compressProfileImageToDataUrl } from './utils/exportAndExcelUtils';
 import { APP_STRINGS, t } from './utils/i18n';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { SriLankaEmblem, StateEmblemWatermark } from './components/SriLankaEmblem';
@@ -86,15 +151,28 @@ import {
   SignedOutPortal,
   UnverifiedEmailScreen,
 } from './components/SignedOutPortal';
-import { DashboardAnalytics } from './components/DashboardAnalytics';
+import { DashboardAnalytics, DashboardGovernanceView } from './components/DashboardAnalytics';
+import { SubjectSectionWorkspace } from './components/SubjectSectionWorkspace';
+import { GovernancePlansWorkspace } from './components/GovernancePlansWorkspace';
+import { AdminReportWorkspace } from './components/AdminReportWorkspace';
 import { BeneficiaryRegistry } from './components/BeneficiaryRegistry';
 import { WelfareActivities } from './components/WelfareActivities';
-import { DivisionProgramsHub } from './components/DivisionProgramsHub';
 import { VoluntaryOrgsPanel } from './components/VoluntaryOrgsPanel';
 import { SheetsAndServerlessHub } from './components/SheetsAndServerlessHub';
 import { AccessControlPanel } from './components/AccessControlPanel';
+import { ConnectedAppsWorkspace } from './components/ConnectedAppsWorkspace';
 
-type ActiveTab = 'dashboard' | 'registry' | 'welfare' | 'orgs' | 'sheets' | 'access';
+type ActiveView =
+  | 'dashboard'
+  | DashboardGovernanceView
+  | 'leave_management'
+  | 'personal_files'
+  | 'section'
+  | 'registry'
+  | 'welfare'
+  | 'orgs'
+  | 'sheets'
+  | 'access';
 
 const LANG_STORAGE_KEY = 'matara_ss_lang';
 const THEME_STORAGE_KEY = 'matara_ss_theme';
@@ -119,6 +197,13 @@ function getInitialTheme(): ThemeMode {
   return 'light';
 }
 
+function needsEmailVerificationGate(u: User): boolean {
+  if (u.emailVerified) return false;
+  if (isSyntheticNicEmail(u.email)) return false;
+  if (u.providerData.some((p) => p.providerId === 'password')) return false;
+  return true;
+}
+
 function WorkspaceApp() {
   const [lang, setLang] = useState<AppLanguage>(getInitialLang);
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
@@ -128,24 +213,43 @@ function WorkspaceApp() {
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
-  const [welfareSubTab, setWelfareSubTab] = useState<'citizen_aid' | 'allied_programs'>('citizen_aid');
+  // Navigation state (Dynamic Sidebar)
+  const [activeView, setActiveView] = useState<ActiveView>('dashboard');
+  const [hrPlanModule, setHrPlanModule] = useState<'hr_plan_cadre' | 'hr_plan_3d_gap' | 'hr_plan_priority'>('hr_plan_cadre');
+  const [selectedSectionId, setSelectedSectionId] = useState<WorkspaceSectionId>('14');
+  const [selectedSubSectionId, setSelectedSubSectionId] = useState<SubSectionId>('main');
+  const [expandedSidebarSecs, setExpandedSidebarSecs] = useState<Record<string, boolean>>({});
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
   const [welfareFilterCategory, setWelfareFilterCategory] = useState<WelfareCategory | 'all'>('all');
-  const [programFilterModule, setProgramFilterModule] = useState<DivisionProgramModule | 'all'>('all');
   const [preselectedBenForWelfare, setPreselectedBenForWelfare] = useState<Beneficiary | null>(null);
 
+  // Data Collections
   const [loadingData, setLoadingData] = useState(false);
+  const [sectionSchemas, setSectionSchemas] = useState<Record<string, SectionSchema>>({});
+  const [subjectRecords, setSubjectRecords] = useState<SubjectRecord[]>([]);
+  const [officerProgress, setOfficerProgress] = useState<OfficerProgress[]>([]);
+  const [governancePlans, setGovernancePlans] = useState<GovernancePlanRecord[]>([]);
+  const [adminReportChapters, setAdminReportChapters] = useState<AdminReportChapter[]>([]);
   const [beneficiaries, setBeneficiaries] = useState<Beneficiary[]>([]);
   const [welfareActivities, setWelfareActivities] = useState<WelfareActivity[]>([]);
-  const [divisionPrograms, setDivisionPrograms] = useState<DivisionProgramRecord[]>([]);
   const [voluntaryOrgs, setVoluntaryOrgs] = useState<VoluntaryOrg[]>([]);
   const [allSheetSettings, setAllSheetSettings] = useState<Record<string, SystemSetting>>({});
   const [staffMembers, setStaffMembers] = useState<StaffMember[]>([]);
   const [superAdmins, setSuperAdmins] = useState<SuperAdminRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [externalAppsConfig, setExternalAppsConfig] = useState<ExternalAppsConfig>({
+    leaveAppUrl: '',
+    leaveAppLabel: 'Leave Management System',
+    personalFilesAppUrl: '',
+    personalFilesAppLabel: 'Personal Files System',
+    updatedByUid: '',
+  });
 
   // My Profile & Password modal state
   const [showProfileModal, setShowProfileModal] = useState(false);
+  const [myNameInput, setMyNameInput] = useState('');
+  const [myDesignationInput, setMyDesignationInput] = useState('');
   const [myPhotoInput, setMyPhotoInput] = useState('');
   const [currentPw, setCurrentPw] = useState('');
   const [newPw, setNewPw] = useState('');
@@ -176,20 +280,37 @@ function WorkspaceApp() {
     if (!resolved.isActive && !resolved.isSuperAdmin) return;
     setLoadingData(true);
     try {
-      const [bens, welfare, programs, orgs, settingsMap, staff] = await Promise.all([
-        listBeneficiaries(),
-        listWelfareActivities(),
-        listDivisionPrograms(),
-        listVoluntaryOrgs(),
-        listAllSheetSettings(),
-        listStaffMembers(),
-      ]);
+      const [schemas, records, progress, govPlans, reportChapters, bens, welfare, orgs, settingsMap, staff] =
+        await Promise.all([
+          listSectionSchemas(),
+          listSubjectRecords(),
+          listOfficerProgress(),
+          listGovernancePlans(),
+          listAdminReportChapters(),
+          listBeneficiaries(),
+          listWelfareActivities(),
+          listVoluntaryOrgs(),
+          listAllSheetSettings(),
+          listStaffMembers(),
+        ]);
+
+      setSectionSchemas(schemas);
+      setSubjectRecords(records);
+      setOfficerProgress(progress);
+      setGovernancePlans(govPlans);
+      setAdminReportChapters(reportChapters);
       setBeneficiaries(bens);
       setWelfareActivities(welfare);
-      setDivisionPrograms(programs);
       setVoluntaryOrgs(orgs);
       setAllSheetSettings(settingsMap);
       setStaffMembers(staff);
+
+      try {
+        const extCfg = await getExternalAppsConfig();
+        setExternalAppsConfig(extCfg);
+      } catch {
+        // Keep safe empty defaults until external_apps rules/doc exist
+      }
 
       if (resolved.isSystemAdmin || resolved.isSuperAdmin) {
         const logs = await listAuditLogs(resolved.isSuperAdmin);
@@ -211,7 +332,7 @@ function WorkspaceApp() {
 
   const refreshIdentityAndData = useCallback(
     async (currentUser: User) => {
-      if (!currentUser.emailVerified) {
+      if (needsEmailVerificationGate(currentUser)) {
         setIdentity(null);
         return;
       }
@@ -226,12 +347,10 @@ function WorkspaceApp() {
 
   useEffect(() => {
     const unsubscribe = subscribeToAuth(async (firebaseUser, isSigningInNow) => {
-      if (isSigningInNow) {
-        return;
-      }
+      if (isSigningInNow) return;
       if (firebaseUser) {
         setUser(firebaseUser);
-        if (!firebaseUser.emailVerified) {
+        if (needsEmailVerificationGate(firebaseUser)) {
           setIdentity(null);
           setIsCheckingAuth(false);
           return;
@@ -246,7 +365,7 @@ function WorkspaceApp() {
                   lang,
                   'දත්ත පද්ධති පරීක්ෂාව අසාර්ථක විය. කරුණාකර නැවත පිවිසෙන්න.',
                   'Database access verification failed. Please sign in again.',
-                  'தரவுத்தள அணுகல் சரிபார்ப்பு தோல்வியடைந்தது. மீண்டும் உள்நுழையவும்.'
+                  'தரவுத்தள அணுகல் சரிபார்ப்பு தோல்வியடைந்தது.'
                 )
               : msg
           );
@@ -257,9 +376,13 @@ function WorkspaceApp() {
       } else {
         setUser(null);
         setIdentity(null);
+        setSectionSchemas({});
+        setSubjectRecords([]);
+        setOfficerProgress([]);
+        setGovernancePlans([]);
+        setAdminReportChapters([]);
         setBeneficiaries([]);
         setWelfareActivities([]);
-        setDivisionPrograms([]);
         setVoluntaryOrgs([]);
         setAllSheetSettings({});
         setStaffMembers([]);
@@ -272,6 +395,22 @@ function WorkspaceApp() {
   }, [refreshIdentityAndData, lang]);
 
   const primarySheetSetting = allSheetSettings['sheet_config'] || null;
+
+  const governanceCounts = useMemo(() => {
+    const counts: Partial<Record<GovernanceModuleId, number>> = {};
+    for (const row of governancePlans) {
+      counts[row.moduleId] = (counts[row.moduleId] || 0) + 1;
+    }
+    return counts;
+  }, [governancePlans]);
+
+  const adminReportCompletedCount = useMemo(() => {
+    const activeYears = adminReportChapters.filter(
+      (c) => c.status === 'submitted' || c.status === 'compiled' || c.status === 'final'
+    );
+    const uniqueCh = new Set(activeYears.map((c) => c.chapterNo));
+    return uniqueCh.size;
+  }, [adminReportChapters]);
 
   const availableGnDivisions = useMemo(() => {
     const set = new Set<string>();
@@ -304,34 +443,26 @@ function WorkspaceApp() {
         setAuthNotice(
           t(
             lang,
-            'Google පිවිසුම් කවුළුව සම්පූර්ණ කිරීමට පෙර වැසී ඇත (Popup Closed). කරුණාකර Popups සඳහා අවසර දී නැවත උත්සාහ කරන්න.',
-            'The Google sign-in popup was closed before completing sign-in. Please allow popups and try again.',
-            'Google உள்நுழைவு சாளரம் முடிவதற்குள் மூடப்பட்டது. பாப்-அப்களை அனுமதித்து மீண்டும் முயற்சிக்கவும்.'
-          )
-        );
-      } else if (code === 'auth/popup-blocked' || msg.includes('popup-blocked')) {
-        setAuthNotice(
-          t(
-            lang,
-            'බ්‍රවුසරය මගින් Google පිවිසුම් කවුළුව අවහිර කර ඇත (Popup Blocked). කරුණාකර Popups සඳහා අවසර ලබා දී නැවත උත්සාහ කරන්න.',
-            'Your browser blocked the Google sign-in popup. Please enable popups for this site.',
-            'உங்கள் உலாவி Google பாப்-அப் சாளரத்தைத் தடுத்துள்ளது.'
-          )
-        );
-      } else if (code === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
-        setAuthNotice(
-          t(
-            lang,
-            'මෙම Domain නාමය Firebase Authentication හි Authorized Domains වෙත එක් කර නොමැත.',
-            'This domain is not yet listed in Firebase Authentication Authorized Domains.',
-            'இந்த டொமைன் Firebase Authorized Domains இல் சேர்க்கப்படவில்லை.'
+            'Google පිවිසුම් කවුළුව සම්පූර්ණ කිරීමට පෙර වැසී ඇත (Popup Closed).',
+            'Google sign-in popup was closed before finishing.',
+            'Google உள்நுழைவு சாளரம் மூடப்பட்டது.'
           )
         );
       } else {
-        setAuthNotice(
-          msg || 'Sign-in was cancelled or blocked. Please allow pop-ups and try again.'
-        );
+        setAuthNotice(msg || 'Sign-in cancelled or blocked.');
       }
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleNicSignIn = async (nic: string, password: string) => {
+    setIsSigningIn(true);
+    setAuthNotice(null);
+    try {
+      const { user: signedUser } = await signInWithNic(nic, password);
+      setUser(signedUser);
+      await refreshIdentityAndData(signedUser);
     } finally {
       setIsSigningIn(false);
     }
@@ -361,16 +492,25 @@ function WorkspaceApp() {
 
   const handleSignOut = async () => {
     await signOutUser();
-    setActiveTab('dashboard');
+    setActiveView('dashboard');
     setShowProfileModal(false);
+    setMobileMenuOpen(false);
   };
 
   if (isCheckingAuth) {
     return (
-      <div className="relative min-h-screen flex flex-col items-center justify-center gap-4 p-6">
+      <div className="relative min-h-screen flex flex-col items-center justify-center gap-4 p-6 overflow-hidden">
+        <div className="ds-ambient-orbs" aria-hidden="true">
+          <div className="ds-orb ds-orb-1" />
+          <div className="ds-orb ds-orb-2" />
+          <div className="ds-orb ds-orb-3" />
+          <div className="ds-orb ds-orb-4" />
+          <div className="ds-ring ds-ring-1" />
+          <div className="ds-ring ds-ring-2" />
+        </div>
         <StateEmblemWatermark />
         <SriLankaEmblem className="relative z-10 w-16 h-16 animate-pulse" />
-        <p className="relative z-10 text-sm font-semibold text-emerald-950 dark:text-emerald-100 text-center">
+        <p className="relative z-10 text-sm font-semibold text-slate-900 dark:text-cyan-100 text-center">
           {APP_STRINGS.officeFull[lang]}...
         </p>
       </div>
@@ -381,6 +521,7 @@ function WorkspaceApp() {
     return (
       <SignedOutPortal
         onSignIn={handleSignIn}
+        onNicSignIn={handleNicSignIn}
         onEmailSignIn={handleEmailSignIn}
         onSendResetEmail={handleSendResetEmail}
         isSigningIn={isSigningIn}
@@ -393,7 +534,7 @@ function WorkspaceApp() {
     );
   }
 
-  if (!user.emailVerified) {
+  if (needsEmailVerificationGate(user)) {
     return (
       <UnverifiedEmailScreen
         email={user.email || ''}
@@ -408,9 +549,9 @@ function WorkspaceApp() {
             throw new Error(
               t(
                 lang,
-                'ඔබගේ Email තවමත් තහවුරු කර නැත. Inbox / Spam හි ඇති සබැඳිය ක්ලික් කර නැවත උත්සාහ කරන්න.',
-                'Email is not verified yet. Please click the verification link in your inbox and try again.',
-                'மின்னஞ்சல் இன்னும் சரிபார்க்கப்படவில்லை. உங்கள் இன்பாக்ஸில் உள்ள இணைப்பை அழுத்தவும்.'
+                'ඔබගේ Email තවමත් තහවුරු කර නැත.',
+                'Email is not verified yet.',
+                'மின்னஞ்சல் இன்னும் சரிபார்க்கப்படவில்லை.'
               )
             );
           }
@@ -453,50 +594,95 @@ function WorkspaceApp() {
           canExport: Boolean(identity.staffProfile?.canExportData),
         };
 
+  const assignedBranches: BranchId[] = identity.assignedBranches;
   const assignedSections: SectionId[] = identity.assignedSections;
+  const assignedSubSections: SubSectionId[] = identity.assignedSubSections;
+  const customOfficerSubjects: string[] = identity.customOfficerSubjects || [];
   const isExecutiveOversight = identity.isExecutiveOversight;
 
+  // Core DS Branches (01–08) scoped to this officer
+  const sidebarBranches = isExecutiveOversight
+    ? DS_BRANCHES_8
+    : DS_BRANCHES_8.filter((b) => assignedBranches.includes(b.id as BranchId));
+
+  // Dynamic Social Services Sections (01–16) scoped strictly to this officer
+  const sidebarSections = isExecutiveOversight
+    ? SERVICE_SECTIONS_16
+    : SERVICE_SECTIONS_16.filter(
+        (s) =>
+          assignedSections.includes(s.id as SectionId) ||
+          s.subSections.some((sub) => assignedSubSections.includes(sub.id))
+      );
+
   const canAccessRegistry =
-    isExecutiveOversight || assignedSections.includes('01') || assignedSections.includes('02');
-  const canAccessCitizenAid = canAccessRegistry;
-  const canAccessAlliedPrograms =
     isExecutiveOversight ||
-    assignedSections.some((s) =>
-      ['03', '04', '05', '06', '07', '08', '10', '11', '12'].includes(s)
-    );
-  const canAccessWelfare = canAccessCitizenAid || canAccessAlliedPrograms;
-  const canAccessOrgs = isExecutiveOversight || assignedSections.includes('09');
+    assignedSections.includes('14') ||
+    assignedSections.includes('15') ||
+    assignedSections.includes('01') ||
+    assignedSections.includes('02');
+  const canAccessWelfare = canAccessRegistry;
+  const canAccessOrgs =
+    isExecutiveOversight ||
+    assignedSections.includes('14') ||
+    assignedSubSections.includes('14c') ||
+    assignedSections.includes('09');
   const canAccessSheets = perms.canSyncSheets || isExecutiveOversight;
   const showAdminTab = identity.isSystemAdmin || identity.isSuperAdmin;
 
-  const effectiveWelfareSubTab: 'citizen_aid' | 'allied_programs' =
-    welfareSubTab === 'citizen_aid' && !canAccessCitizenAid && canAccessAlliedPrograms
-      ? 'allied_programs'
-      : welfareSubTab === 'allied_programs' && !canAccessAlliedPrograms && canAccessCitizenAid
-      ? 'citizen_aid'
-      : welfareSubTab;
-
-  const navItems: [ActiveTab, string][] = [
-    ['dashboard', APP_STRINGS.nav.dashboard[lang]],
-    ...(canAccessRegistry ? [['registry', APP_STRINGS.nav.registry[lang]] as [ActiveTab, string]] : []),
-    ...(canAccessWelfare ? [['welfare', APP_STRINGS.nav.welfare[lang]] as [ActiveTab, string]] : []),
-    ...(canAccessOrgs ? [['orgs', APP_STRINGS.nav.orgs[lang]] as [ActiveTab, string]] : []),
-    ...(canAccessSheets ? [['sheets', APP_STRINGS.nav.sheets[lang]] as [ActiveTab, string]] : []),
-    ...(showAdminTab ? [['access', APP_STRINGS.nav.access[lang]] as [ActiveTab, string]] : []),
-  ];
-
   const currentAvatarUrl = identity.staffProfile?.photoURL || user.photoURL || '';
+  const currentOfficerName =
+    identity.staffProfile?.displayName || user.displayName || user.email || 'Officer';
   const currentRoleLabel =
-    STAFF_ROLE_LABELS[identity.effectiveRole]?.[lang] || identity.staffProfile?.designation || 'Officer';
+    identity.staffProfile?.designation ||
+    STAFF_ROLE_LABELS[identity.effectiveRole]?.[lang] ||
+    'Officer';
   const hasPasswordProvider = user.providerData.some((p) => p.providerId === 'password');
 
+  const navigateToSection = (sectionId: WorkspaceSectionId, subSectionId?: SubSectionId) => {
+    const allSubs = getCombinedSubSections(sectionId, sectionSchemas, lang);
+    let targetSub: SubSectionId = subSectionId || 'main';
+    if (!subSectionId && allSubs.length > 0) {
+      const builtIn = allSubs.filter((s) => !s.isCustomSubSection);
+      if (builtIn.length > 0) {
+        const firstAllowed = isExecutiveOversight
+          ? builtIn[0]
+          : builtIn.find((sub) => assignedSubSections.includes(sub.id)) || builtIn[0];
+        targetSub = firstAllowed?.id || 'main';
+      } else {
+        targetSub = allSubs[0]?.id || 'main';
+      }
+    }
+    setSelectedSectionId(sectionId);
+    setSelectedSubSectionId(targetSub);
+    setActiveView('section');
+    setExpandedSidebarSecs((prev) => ({ ...prev, [sectionId]: true }));
+    setMobileMenuOpen(false);
+  };
+
   const openProfileModal = () => {
+    setMyNameInput(identity.staffProfile?.displayName || currentOfficerName);
+    setMyDesignationInput(identity.staffProfile?.designation || currentRoleLabel);
     setMyPhotoInput(currentAvatarUrl);
     setCurrentPw('');
     setNewPw('');
     setConfirmPw('');
     setProfileMsg(null);
     setShowProfileModal(true);
+  };
+
+  const handleMyPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const dataUrl = await compressProfileImageToDataUrl(file);
+      setMyPhotoInput(dataUrl);
+    } catch (err) {
+      setProfileMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Image upload failed.',
+      });
+    }
   };
 
   const handleSaveMyPhoto = async (e: React.FormEvent) => {
@@ -506,9 +692,9 @@ function WorkspaceApp() {
         type: 'err',
         text: t(
           lang,
-          'මෙම ගිණුම Staff ලේඛනයේ නොමැති බැවින් ඡායාරූපය Google ගිණුම හරහා ස්වයංක්‍රීයව ලබාගැනේ.',
-          'Bootstrap super admin uses Google profile photo automatically.',
-          'முதன்மை நிர்வாகி கணக்கு Google சுயவிவரப் படத்தைப் பயன்படுத்துகிறது.'
+          'Bootstrap Super Admin ගිණුම සඳහා Google පැතිකඩ ඡායාරූපය භාවිතා වේ.',
+          'Bootstrap super admin uses Google profile automatically.',
+          'முதன்மை நிர்வாகி Google சுயவிவரத்தைப் பயன்படுத்துகிறது.'
         ),
       });
       return;
@@ -516,21 +702,25 @@ function WorkspaceApp() {
     setProfileBusy(true);
     setProfileMsg(null);
     try {
-      await updateOwnPhotoUrl(user.uid, myPhotoInput);
+      await updateOwnProfile(user.uid, {
+        displayName: myNameInput.trim() || identity.staffProfile.displayName,
+        designation: myDesignationInput.trim() || identity.staffProfile.designation,
+        photoURL: myPhotoInput,
+      });
       await refreshIdentityAndData(user);
       setProfileMsg({
         type: 'ok',
         text: t(
           lang,
-          'පැතිකඩ ඡායාරූපය යාවත්කාලීන කරන ලදී.',
-          'Profile picture URL updated.',
-          'சுயவிவரப் படம் புதுப்பிக்கப்பட்டது.'
+          'ඔබගේ පැතිකඩ තොරතුරු යාවත්කාලීන කරන ලදී.',
+          'Your profile details have been updated.',
+          'உங்கள் சுயவிவர விவரங்கள் புதுப்பிக்கப்பட்டன.'
         ),
       });
     } catch (err) {
       setProfileMsg({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Failed to update photo.',
+        text: err instanceof Error ? err.message : 'Failed to update profile.',
       });
     } finally {
       setProfileBusy(false);
@@ -542,24 +732,14 @@ function WorkspaceApp() {
     if (newPw.length < 6) {
       setProfileMsg({
         type: 'err',
-        text: t(
-          lang,
-          'නව මුරපදය අවම වශයෙන් අක්ෂර 6ක් විය යුතුය.',
-          'New password must be at least 6 characters.',
-          'புதிய கடவுச்சொல் குறைந்தது 6 எழுத்துகள் இருக்க வேண்டும்.'
-        ),
+        text: t(lang, 'නව මුරපදය අවම අක්ෂර 6ක් විය යුතුය.', 'Min 6 characters required.', 'குறைந்தது 6 எழுத்துகள்.'),
       });
       return;
     }
     if (newPw !== confirmPw) {
       setProfileMsg({
         type: 'err',
-        text: t(
-          lang,
-          'නව මුරපද දෙක නොගැලපේ.',
-          'New passwords do not match.',
-          'புதிய கடவுச்சொற்கள் பொருந்தவில்லை.'
-        ),
+        text: t(lang, 'නව මුරපද දෙක නොගැලපේ.', 'Passwords do not match.', 'கடவுச்சொற்கள் பொருந்தவில்லை.'),
       });
       return;
     }
@@ -574,18 +754,8 @@ function WorkspaceApp() {
         type: 'ok',
         text:
           outcome === 'linked'
-            ? t(
-                lang,
-                'ඔබගේ ගිණුමට Email/Password පිවිසුම සාර්ථකව සම්බන්ධ කරන ලදී.',
-                'Email & Password sign-in linked successfully to your account.',
-                'உங்கள் கணக்கில் மின்னஞ்சல்/கடவுச்சொல் வெற்றிகரமாக இணைக்கப்பட்டது.'
-              )
-            : t(
-                lang,
-                'මුරපදය සාර්ථකව වෙනස් කරන ලදී.',
-                'Password updated successfully.',
-                'கடவுச்சொல் வெற்றிகரமாக மாற்றப்பட்டது.'
-              ),
+            ? t(lang, 'මුරපද පිවිසුම සම්බන්ධ කරන ලදී.', 'Password sign-in linked.', 'கடவுச்சொல் இணைக்கப்பட்டது.')
+            : t(lang, 'මුරපදය වෙනස් කරන ලදී.', 'Password updated.', 'கடவுச்சொல் மாற்றப்பட்டது.'),
       });
     } catch (err) {
       setProfileMsg({
@@ -597,648 +767,1096 @@ function WorkspaceApp() {
     }
   };
 
-  return (
-    <div className="relative min-h-screen flex flex-col">
-      <StateEmblemWatermark />
-
-      {/* Strict 3-Zone Top Bar */}
-      <header className="sticky top-0 z-40 glass-surface border-b border-emerald-900/12 dark:border-emerald-400/15 no-print">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-          {/* Zone 1: Brand Wordmark */}
-          <button
-            type="button"
-            onClick={() => setActiveTab('dashboard')}
-            className="flex items-center gap-2.5 text-left whitespace-nowrap shrink-0"
-          >
-            <SriLankaEmblem className="w-8 h-8 shrink-0" />
-            <span className="font-display font-bold text-sm sm:text-base text-emerald-950 dark:text-emerald-50">
-              {APP_STRINGS.brandShort[lang]}
-            </span>
-          </button>
-
-          {/* Zone 2: Navigation Links */}
-          <nav className="hidden lg:flex items-center gap-4 xl:gap-5 text-xs xl:text-sm font-medium text-emerald-900/75 dark:text-emerald-200/80">
-            {navItems.map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => {
-                  if (id === 'welfare') {
-                    setWelfareFilterCategory('all');
-                  }
-                  setActiveTab(id);
-                }}
-                className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
-                  activeTab === id
-                    ? 'border-emerald-800 dark:border-emerald-400 text-emerald-950 dark:text-white font-semibold'
-                    : 'border-transparent hover:text-emerald-950 dark:hover:text-white'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </nav>
-
-          {/* Zone 3: Sign Out */}
-          <div className="shrink-0">
-            <button
-              type="button"
-              onClick={handleSignOut}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-emerald-900 dark:bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 dark:hover:bg-emerald-600 transition-colors whitespace-nowrap shrink-0"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              <span>{APP_STRINGS.actions.signOut[lang]}</span>
-            </button>
+  const renderSidebarContent = () => (
+    <div className="flex flex-col h-full text-white">
+      {/* Brand Header */}
+      <div className="p-4 border-b border-purple-500/50 dark:border-white/12 flex items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => {
+            setActiveView('dashboard');
+            setMobileMenuOpen(false);
+          }}
+          className="flex items-center gap-2.5 text-left min-w-0 cursor-pointer"
+        >
+          <div className="p-1 rounded-xl bg-white shrink-0">
+            <SriLankaEmblem className="w-8 h-8" />
           </div>
-        </div>
+          <div className="min-w-0">
+            <p className="font-display font-extrabold text-[13px] text-white tracking-tight truncate">
+              {APP_STRINGS.brandMain}
+            </p>
+            <p className="text-[10px] font-medium text-purple-100 dark:text-cyan-200/80 truncate">
+              {APP_STRINGS.dsShort[lang]}
+            </p>
+          </div>
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobileMenuOpen(false)}
+          className="lg:hidden p-1.5 rounded-lg hover:bg-white/15 text-white"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
 
-        {/* Mobile/Tablet Nav Strip */}
-        <div className="flex lg:hidden items-center gap-2 overflow-x-auto px-4 pb-2.5 text-xs font-semibold">
-          {navItems.map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setActiveTab(id)}
-              className={`px-3 py-1.5 rounded-lg whitespace-nowrap shrink-0 ${
-                activeTab === id
-                  ? 'bg-emerald-900 dark:bg-emerald-600 text-white'
-                  : 'bg-white/80 dark:bg-emerald-950/70 text-emerald-900 dark:text-emerald-100'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      </header>
-
-      {/* Workspace Context & Preferences Bar */}
-      <div className="relative z-10 max-w-7xl w-full mx-auto px-4 sm:px-6 pt-5 pb-2 flex flex-wrap items-center justify-between gap-3 text-xs no-print">
-        <div className="flex items-center gap-3 text-emerald-900/80 dark:text-emerald-200/85">
+      {/* Officer Profile Card: Photo ABOVE Name & Designation */}
+      <div className="p-3.5 border-b border-purple-500/50 dark:border-white/12">
+        <button
+          type="button"
+          onClick={openProfileModal}
+          className="w-full rounded-2xl p-3 bg-purple-800/80 dark:bg-slate-900/60 border border-purple-400/35 dark:border-white/15 hover:bg-purple-800 dark:hover:bg-white/12 transition-colors flex flex-col items-center text-center cursor-pointer"
+        >
           {currentAvatarUrl ? (
             <img
               src={currentAvatarUrl}
-              alt={identity.staffProfile?.displayName || user.displayName || 'Officer'}
+              alt={currentOfficerName}
               referrerPolicy="no-referrer"
-              className="w-8 h-8 rounded-lg object-cover border border-emerald-900/15 dark:border-emerald-400/25 shrink-0"
+              className="w-16 h-16 rounded-2xl object-cover border-2 border-white/80 dark:border-cyan-400/40 mb-2"
             />
           ) : (
-            <div className="w-8 h-8 rounded-lg bg-emerald-900/10 dark:bg-emerald-800/40 flex items-center justify-center text-emerald-800 dark:text-emerald-200 shrink-0">
-              <UserCircle2 className="w-5 h-5" />
+            <div className="w-16 h-16 rounded-2xl bg-purple-600/70 dark:bg-slate-800 border border-white/30 flex items-center justify-center text-white mb-2">
+              <UserCircle2 className="w-9 h-9" />
             </div>
           )}
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-            <span className="font-semibold text-emerald-950 dark:text-emerald-50">
-              {APP_STRINGS.officeFull[lang]}
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>
-              {identity.staffProfile?.displayName || user.displayName || user.email} ({currentRoleLabel})
-            </span>
-            {!isExecutiveOversight && (
-              <span className="text-[11px] font-mono-tabular text-emerald-800 dark:text-emerald-300">
-                [{t(lang, 'අංශ', 'Sections', 'பிரிவுகள்')}: {assignedSections.join(', ') || '—'}]
+          <p className="text-xs font-bold text-white leading-snug line-clamp-1">
+            {currentOfficerName}
+          </p>
+          <p className="text-[11px] font-medium text-purple-100 dark:text-slate-300 leading-snug line-clamp-1 mt-0.5">
+            {currentRoleLabel}
+          </p>
+          <span className="mt-1.5 text-[10px] font-semibold text-purple-200 dark:text-cyan-300 inline-flex items-center gap-1">
+            <Camera className="w-3 h-3" />
+            <span>{t(lang, 'පැතිකඩ / මුරපදය', 'Update Profile / Password', 'சுயவிவரம் / கடவுச்சொல்')}</span>
+          </span>
+        </button>
+
+        {customOfficerSubjects.length > 0 && (
+          <div className="mt-2 flex flex-wrap gap-1 px-0.5">
+            {customOfficerSubjects.slice(0, 4).map((subj, idx) => (
+              <span
+                key={`${subj}-${idx}`}
+                className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-white/15 text-white border border-white/25 truncate max-w-full"
+              >
+                {subj}
+              </span>
+            ))}
+            {customOfficerSubjects.length > 4 && (
+              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-white/15 text-purple-100">
+                +{customOfficerSubjects.length - 4}
               </span>
             )}
           </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={openProfileModal}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/80 dark:bg-emerald-950/75 border border-emerald-900/12 dark:border-emerald-400/20 text-emerald-900 dark:text-emerald-100 font-semibold hover:bg-white dark:hover:bg-emerald-900/70 transition-colors"
-          >
-            <KeyRound className="w-3.5 h-3.5" />
-            <span>{APP_STRINGS.actions.mySecurity[lang]}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => loadWorkspaceData(identity)}
-            disabled={loadingData}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/80 dark:bg-emerald-950/75 border border-emerald-900/12 dark:border-emerald-400/20 text-emerald-900 dark:text-emerald-100 font-medium hover:bg-white dark:hover:bg-emerald-900/70 transition-colors"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loadingData ? 'animate-spin' : ''}`} />
-            <span>{APP_STRINGS.actions.refresh[lang]}</span>
-          </button>
-
-          {/* 3-Language Switcher */}
-          <div className="inline-flex rounded-lg bg-white/80 dark:bg-emerald-950/75 border border-emerald-900/12 dark:border-emerald-400/20 p-0.5">
-            {(
-              [
-                ['si', 'සිංහල'],
-                ['en', 'EN'],
-                ['ta', 'தமிழ்'],
-              ] as [AppLanguage, string][]
-            ).map(([code, label]) => (
-              <button
-                key={code}
-                type="button"
-                onClick={() => setLang(code)}
-                className={`px-2 py-1 rounded-md text-[11px] font-semibold transition-colors ${
-                  lang === code
-                    ? 'bg-emerald-900 dark:bg-emerald-600 text-white'
-                    : 'text-emerald-900/75 dark:text-emerald-200/80 hover:text-emerald-950'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-
-          {/* Light / Dark Mode Switch */}
-          <button
-            type="button"
-            onClick={toggleTheme}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/80 dark:bg-emerald-950/75 border border-emerald-900/12 dark:border-emerald-400/20 text-emerald-900 dark:text-emerald-100 font-semibold hover:bg-white dark:hover:bg-emerald-900/70 transition-colors"
-            aria-label="Toggle Light/Dark Theme"
-          >
-            {theme === 'dark' ? <Sun className="w-3.5 h-3.5 text-amber-300" /> : <Moon className="w-3.5 h-3.5" />}
-            <span>{theme === 'dark' ? APP_STRINGS.actions.lightMode[lang] : APP_STRINGS.actions.darkMode[lang]}</span>
-          </button>
-        </div>
+        )}
       </div>
 
-      {/* Main Content */}
-      <main className="relative z-10 flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-4 pb-12">
-        {loadingData && beneficiaries.length === 0 ? (
-          <div className="glass-surface rounded-2xl p-8 space-y-4">
-            <div className="h-6 w-56 rounded-lg bg-emerald-900/10 dark:bg-emerald-400/10 animate-pulse" />
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
-              {[1, 2, 3, 4].map((i) => (
-                <div key={i} className="h-28 rounded-2xl bg-emerald-900/8 dark:bg-emerald-400/8 animate-pulse" />
-              ))}
-            </div>
-            <div className="h-48 rounded-2xl bg-emerald-900/6 dark:bg-emerald-400/6 animate-pulse" />
-          </div>
-        ) : (
+      {/* Scrollable Navigation Tree */}
+      <nav className="flex-1 overflow-y-auto p-3 space-y-1 text-xs">
+        <button
+          type="button"
+          onClick={() => {
+            setActiveView('dashboard');
+            setMobileMenuOpen(false);
+          }}
+          className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl font-semibold transition-colors cursor-pointer ${
+            activeView === 'dashboard'
+              ? 'bg-white text-purple-900 font-bold dark:bg-purple-600 dark:text-white'
+              : 'text-purple-50 hover:bg-white/15 dark:text-slate-100 dark:hover:bg-white/10'
+          }`}
+        >
+          <BarChart3 className="w-4 h-4 shrink-0" />
+          <span className="truncate">{APP_STRINGS.nav.dashboard[lang]}</span>
+        </button>
+
+        {/* Core DS Branches (01–08) */}
+        {sidebarBranches.length > 0 && (
           <>
-            {activeTab === 'dashboard' && (
-              <DashboardAnalytics
-                beneficiaries={beneficiaries}
-                welfareActivities={welfareActivities}
-                divisionPrograms={divisionPrograms}
-                voluntaryOrgs={voluntaryOrgs}
-                staffMembers={staffMembers}
-                allSheetSettings={allSheetSettings}
-                assignedSections={assignedSections}
-                isExecutiveOversight={isExecutiveOversight}
-                discoveredTabsCount={primarySheetSetting?.discoveredTabs?.length || 0}
-                lang={lang}
-                onNavigateTab={(tab, filterCategory, programModule) => {
-                  if (tab === 'registry' && !canAccessRegistry) return;
-                  if (tab === 'welfare' && !canAccessWelfare) return;
-                  if (tab === 'orgs' && !canAccessOrgs) return;
-                  if (tab === 'sheets' && !canAccessSheets) return;
+            <div className="pt-3.5 pb-1 px-2 text-[10px] font-bold uppercase tracking-wider text-purple-200 dark:text-cyan-300/80">
+              {APP_STRINGS.nav.coreBranchesGroup[lang]} ({sidebarBranches.length})
+            </div>
 
-                  if (filterCategory) {
-                    setWelfareFilterCategory(filterCategory);
-                    setWelfareSubTab('citizen_aid');
-                  }
-                  if (programModule) {
-                    setProgramFilterModule(programModule);
-                    setWelfareSubTab('allied_programs');
-                  }
-                  setActiveTab(tab);
-                }}
-              />
-            )}
+            {sidebarBranches.map((br) => {
+              const isBrSelected = activeView === 'section' && selectedSectionId === br.id;
+              const isBrExpanded = Boolean(expandedSidebarSecs[br.id] || isBrSelected);
+              const customBrSubs = getCombinedSubSections(br.id, sectionSchemas, lang);
+              const brLabel = lang === 'si' ? br.shortSi : lang === 'ta' ? br.shortTa : br.shortEn;
 
-            {activeTab === 'registry' && canAccessRegistry && (
-              <BeneficiaryRegistry
-                beneficiaries={beneficiaries}
-                welfareActivities={welfareActivities}
-                availableGnDivisions={availableGnDivisions}
-                assignedSections={assignedSections}
-                isExecutiveOversight={isExecutiveOversight}
-                lang={lang}
-                canCreate={perms.canCreate}
-                canEdit={perms.canEdit}
-                canDelete={perms.canDelete}
-                canExport={perms.canExport}
-                onCreateBeneficiary={async (input: BeneficiaryInput) => {
-                  const id = await createBeneficiary(input, user);
-                  await logAuditAction({
-                    user,
-                    identity,
-                    action: 'CREATE_BENEFICIARY',
-                    targetType: 'beneficiaries',
-                    targetId: id,
-                    details: `Registered ${input.name} (${input.fileNo})`,
-                  });
-                  await loadWorkspaceData(identity);
-                }}
-                onUpdateBeneficiary={async (id: string, input: BeneficiaryInput) => {
-                  await updateBeneficiary(id, input, user);
-                  await logAuditAction({
-                    user,
-                    identity,
-                    action: 'UPDATE_BENEFICIARY',
-                    targetType: 'beneficiaries',
-                    targetId: id,
-                    details: `Updated ${input.name} (${input.fileNo})`,
-                  });
-                  await loadWorkspaceData(identity);
-                }}
-                onDeleteBeneficiary={async (b: Beneficiary) => {
-                  await deleteBeneficiary(b.id);
-                  await logAuditAction({
-                    user,
-                    identity,
-                    action: 'DELETE_BENEFICIARY',
-                    targetType: 'beneficiaries',
-                    targetId: b.id,
-                    details: `Deleted ${b.name} (${b.fileNo})`,
-                  });
-                  await loadWorkspaceData(identity);
-                }}
-                onOpenWelfareForBeneficiary={(b: Beneficiary) => {
-                  setPreselectedBenForWelfare(b);
-                  setWelfareFilterCategory('all');
-                  setWelfareSubTab('citizen_aid');
-                  setActiveTab('welfare');
-                }}
-              />
-            )}
-
-            {activeTab === 'welfare' && canAccessWelfare && (
-              <div className="space-y-6">
-                {canAccessCitizenAid && canAccessAlliedPrograms && (
-                  <div className="glass-surface rounded-2xl p-3 flex flex-wrap items-center gap-2">
+              return (
+                <div key={br.id} className="space-y-0.5">
+                  <div
+                    className={`flex items-center rounded-xl transition-colors ${
+                      isBrSelected
+                        ? 'bg-white text-purple-900 font-bold dark:bg-purple-600 dark:text-white'
+                        : 'text-purple-50 hover:bg-white/15 dark:text-slate-100 dark:hover:bg-white/10'
+                    }`}
+                  >
                     <button
                       type="button"
-                      onClick={() => setWelfareSubTab('citizen_aid')}
-                      className={`px-4 py-2 rounded-xl text-xs font-semibold transition-colors ${
-                        effectiveWelfareSubTab === 'citizen_aid'
-                          ? 'bg-emerald-900 dark:bg-emerald-600 text-white'
-                          : 'text-emerald-900/75 dark:text-emerald-200 hover:bg-emerald-950/5 dark:hover:bg-emerald-900/40'
-                      }`}
+                      onClick={() => navigateToSection(br.id)}
+                      className="flex-1 flex items-center gap-2 text-left px-2.5 py-2 font-semibold min-w-0 cursor-pointer"
                     >
-                      {t(
-                        lang,
-                        'ආබාධිත හා වැඩිහිටි ආධාර (දීමනා / උපකරණ / නිවාස / පුණරුත්තාපන)',
-                        'Beneficiary Welfare (Allowances, Equipment, Housing & Rehab)',
-                        'பயனாளி நலன் (உதவித்தொகை, உபகரணங்கள், வீடு & புனர்வாழ்வு)'
-                      )}
+                      <span
+                        className={`font-mono-tabular text-[10px] font-extrabold px-1.5 py-0.5 rounded-md shrink-0 ${
+                          isBrSelected
+                            ? 'bg-purple-100 text-purple-900 dark:bg-white/25 dark:text-white'
+                            : 'bg-white/15 text-white border border-white/25 dark:bg-cyan-400/20 dark:text-cyan-200 dark:border-cyan-400/30'
+                        }`}
+                      >
+                        {br.codeNumber || br.id}
+                      </span>
+                      <span className="truncate">{brLabel}</span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => setWelfareSubTab('allied_programs')}
-                      className={`px-4 py-2 rounded-xl text-xs font-semibold transition-colors ${
-                        effectiveWelfareSubTab === 'allied_programs'
-                          ? 'bg-emerald-900 dark:bg-emerald-600 text-white'
-                          : 'text-emerald-900/75 dark:text-emerald-200 hover:bg-emerald-950/5 dark:hover:bg-emerald-900/40'
-                      }`}
-                    >
-                      {t(
-                        lang,
-                        'පෝෂණ (රු.45,000), පෙර පාසල්, ගුරු අභිමානි, කාන්තා, ළමා සහ ක්ෂේත්‍ර අංශ',
-                        'Nutrition, Preschools, Breakfast, Guru Abhimani, Women & Child',
-                        'ஊட்டச்சத்து, முன்பள்ளி, காலை உணவு, குரு அபிமானி, மகளிர் & சிறுவர்'
-                      )}
-                    </button>
+                    {customBrSubs.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedSidebarSecs((prev) => ({ ...prev, [br.id]: !isBrExpanded }))
+                        }
+                        className="p-2 opacity-80 hover:opacity-100 cursor-pointer"
+                        aria-label="Toggle branch sub-sections"
+                      >
+                        {isBrExpanded ? (
+                          <ChevronDown className="w-3.5 h-3.5" />
+                        ) : (
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    )}
                   </div>
-                )}
 
-                {effectiveWelfareSubTab === 'citizen_aid' && canAccessCitizenAid ? (
-                  <WelfareActivities
-                    beneficiaries={beneficiaries}
-                    welfareActivities={welfareActivities}
-                    lang={lang}
-                    canManageWelfare={perms.canManageWelfare}
-                    canDelete={perms.canDelete}
-                    isSystemOrSuperAdmin={identity.isSystemAdmin || identity.isSuperAdmin}
-                    canExport={perms.canExport}
-                    initialCategory={welfareFilterCategory}
-                    preselectedBeneficiary={preselectedBenForWelfare}
-                    onClearPreselected={() => setPreselectedBenForWelfare(null)}
-                    onCreateWelfare={async (input: WelfareInput) => {
-                      const id = await createWelfareActivity(input, user);
-                      await logAuditAction({
-                        user,
-                        identity,
-                        action: 'CREATE_WELFARE',
-                        targetType: 'welfare_activities',
-                        targetId: id,
-                        details: `${input.serviceTitle} (${input.amountOrQty}) for ${input.beneficiaryName}`,
-                      });
-                      await loadWorkspaceData(identity);
-                    }}
-                    onUpdateWelfareStatus={async (id: string, status: WelfareStatus) => {
-                      await updateWelfareActivity(id, { status });
-                      await logAuditAction({
-                        user,
-                        identity,
-                        action: 'UPDATE_WELFARE_STATUS',
-                        targetType: 'welfare_activities',
-                        targetId: id,
-                        details: `Changed welfare status to ${status}`,
-                      });
-                      await loadWorkspaceData(identity);
-                    }}
-                    onDeleteWelfare={async (activity: WelfareActivity) => {
-                      await deleteWelfareActivity(activity.id);
-                      await logAuditAction({
-                        user,
-                        identity,
-                        action: 'DELETE_WELFARE',
-                        targetType: 'welfare_activities',
-                        targetId: activity.id,
-                        details: `Deleted ${activity.serviceTitle} for ${activity.beneficiaryName}`,
-                      });
-                      await loadWorkspaceData(identity);
-                    }}
-                  />
-                ) : (
-                  <DivisionProgramsHub
-                    records={divisionPrograms}
-                    availableGnDivisions={availableGnDivisions}
-                    assignedSections={assignedSections}
-                    isExecutiveOversight={isExecutiveOversight}
-                    lang={lang}
-                    canManage={perms.canManageWelfare}
-                    canEdit={perms.canEdit}
-                    canDelete={perms.canDelete}
-                    canExport={perms.canExport}
-                    initialModule={programFilterModule}
-                    onCreate={async (input: DivisionProgramInput) => {
-                      const id = await createDivisionProgram(input, user);
-                      await logAuditAction({
-                        user,
-                        identity,
-                        action: 'CREATE_PROGRAM_RECORD',
-                        targetType: 'division_programs',
-                        targetId: id,
-                        details: `${input.programModule}: ${input.beneficiaryOrEntityName} (${input.referenceNo})`,
-                      });
-                      await loadWorkspaceData(identity);
-                    }}
-                    onUpdate={async (id, input) => {
-                      await updateDivisionProgram(id, input);
-                      await logAuditAction({
-                        user,
-                        identity,
-                        action: 'UPDATE_PROGRAM_RECORD',
-                        targetType: 'division_programs',
-                        targetId: id,
-                        details: `Updated division program record ${id}`,
-                      });
-                      await loadWorkspaceData(identity);
-                    }}
-                    onDelete={async (rec) => {
-                      await deleteDivisionProgram(rec.id);
-                      await logAuditAction({
-                        user,
-                        identity,
-                        action: 'DELETE_PROGRAM_RECORD',
-                        targetType: 'division_programs',
-                        targetId: rec.id,
-                        details: `Deleted ${rec.beneficiaryOrEntityName} (${rec.referenceNo})`,
-                      });
-                      await loadWorkspaceData(identity);
-                    }}
-                  />
-                )}
-              </div>
-            )}
-
-            {activeTab === 'orgs' && canAccessOrgs && (
-              <VoluntaryOrgsPanel
-                orgs={voluntaryOrgs}
-                availableGnDivisions={availableGnDivisions}
-                lang={lang}
-                canManage={perms.canManageWelfare}
-                canEdit={perms.canEdit}
-                canDelete={perms.canDelete}
-                canExport={perms.canExport}
-                onCreate={async (input: VoluntaryOrgInput) => {
-                  const id = await createVoluntaryOrg(input, user);
-                  await logAuditAction({
-                    user,
-                    identity,
-                    action: 'CREATE_VOLUNTARY_ORG',
-                    targetType: 'voluntary_orgs',
-                    targetId: id,
-                    details: `Registered NGO ${input.orgName} (${input.regNo})`,
-                  });
-                  await loadWorkspaceData(identity);
-                }}
-                onUpdate={async (id, input) => {
-                  await updateVoluntaryOrg(id, input);
-                  await logAuditAction({
-                    user,
-                    identity,
-                    action: 'UPDATE_VOLUNTARY_ORG',
-                    targetType: 'voluntary_orgs',
-                    targetId: id,
-                    details: `Updated NGO ${id}`,
-                  });
-                  await loadWorkspaceData(identity);
-                }}
-                onDelete={async (org) => {
-                  await deleteVoluntaryOrg(org.id);
-                  await logAuditAction({
-                    user,
-                    identity,
-                    action: 'DELETE_VOLUNTARY_ORG',
-                    targetType: 'voluntary_orgs',
-                    targetId: org.id,
-                    details: `Deleted NGO ${org.orgName} (${org.regNo})`,
-                  });
-                  await loadWorkspaceData(identity);
-                }}
-              />
-            )}
-
-            {activeTab === 'sheets' && canAccessSheets && (
-              <SheetsAndServerlessHub
-                beneficiaries={beneficiaries}
-                allSheetSettings={allSheetSettings}
-                assignedSections={assignedSections}
-                isExecutiveOversight={isExecutiveOversight}
-                lang={lang}
-                canSyncSheets={perms.canSyncSheets}
-                onReauthorizeSheets={(preferredEmail) => handleReauthorizeSheets(preferredEmail)}
-                onSaveSetting={async (setting, docId) => {
-                  await saveSheetSetting(setting, user, docId || 'sheet_config');
-                  await logAuditAction({
-                    user,
-                    identity,
-                    action: 'UPDATE_SHEET_SETTING',
-                    targetType: 'system_settings',
-                    targetId: docId || 'sheet_config',
-                    details: `Saved Google Sheet config (${setting.spreadsheetId}) for ${docId || 'sheet_config'}`,
-                  });
-                  await loadWorkspaceData(identity);
-                }}
-                onImportRows={async (rows, sourceLabel) => {
-                  const result = await batchImportBeneficiaries(rows, user, beneficiaries);
-                  await logAuditAction({
-                    user,
-                    identity,
-                    action: 'IMPORT_GOOGLE_SHEET',
-                    targetType: 'beneficiaries',
-                    targetId: 'batch_import',
-                    details: `Imported ${result.imported} rows (skipped ${result.skippedDuplicates} duplicates) from ${sourceLabel}`,
-                  });
-                  await loadWorkspaceData(identity);
-                  return result;
-                }}
-                onImportSectionPrograms={async (rows, sourceLabel) => {
-                  let imported = 0;
-                  for (const row of rows) {
-                    await createDivisionProgram(row, user);
-                    imported++;
-                  }
-                  await logAuditAction({
-                    user,
-                    identity,
-                    action: 'IMPORT_SECTION_PROGRAMS_SHEET',
-                    targetType: 'division_programs',
-                    targetId: 'batch_import',
-                    details: `Imported ${imported} section records from ${sourceLabel}`,
-                  });
-                  await loadWorkspaceData(identity);
-                  return { imported };
-                }}
-                onImportSectionOrgs={async (rows, sourceLabel) => {
-                  let imported = 0;
-                  for (const row of rows) {
-                    await createVoluntaryOrg(row, user);
-                    imported++;
-                  }
-                  await logAuditAction({
-                    user,
-                    identity,
-                    action: 'IMPORT_SECTION_ORGS_SHEET',
-                    targetType: 'voluntary_orgs',
-                    targetId: 'batch_import',
-                    details: `Imported ${imported} voluntary org records from ${sourceLabel}`,
-                  });
-                  await loadWorkspaceData(identity);
-                  return { imported };
-                }}
-              />
-            )}
-
-            {activeTab === 'access' && showAdminTab && (
-              <AccessControlPanel
-                currentUserUid={user.uid}
-                isSuperAdmin={identity.isSuperAdmin}
-                staffMembers={staffMembers}
-                superAdmins={superAdmins}
-                auditLogs={auditLogs}
-                lang={lang}
-                onUpdateStaff={async (uid, updates) => {
-                  await updateStaffMember(uid, updates);
-                  await logAuditAction({
-                    user,
-                    identity,
-                    action: 'UPDATE_OFFICER_ACCESS',
-                    targetType: 'staff',
-                    targetId: uid,
-                    details: `Updated permissions/sections (${JSON.stringify(updates)})`,
-                  });
-                  await loadWorkspaceData(identity);
-                }}
-                onProvisionOfficer={async (params) => {
-                  const created = await createStaffEmailAccount(
-                    params.email,
-                    params.tempPassword,
-                    params.displayName
-                  );
-                  await createStaffProfileByAdmin({
-                    uid: created.uid,
-                    email: created.email,
-                    displayName: params.displayName,
-                    designation: params.designation,
-                    photoURL: params.photoURL,
-                    role: params.role,
-                    assignedSections: params.assignedSections,
-                  });
-                  await logAuditAction({
-                    user,
-                    identity,
-                    action: 'PROVISION_STAFF_ACCOUNT',
-                    targetType: 'staff',
-                    targetId: created.uid,
-                    details: `Provisioned officer ${created.email} (${params.role}, sections: ${params.assignedSections.join(',')})`,
-                  });
-                  await loadWorkspaceData(identity);
-                }}
-                onSendPasswordReset={async (staff) => {
-                  await sendResetPasswordEmail(staff.email);
-                  await logAuditAction({
-                    user,
-                    identity,
-                    action: 'SEND_PASSWORD_RESET',
-                    targetType: 'staff',
-                    targetId: staff.uid,
-                    details: `Sent password reset email to ${staff.email}`,
-                  });
-                }}
-                onDeleteStaff={async (staff) => {
-                  await deleteStaffMember(staff.uid);
-                  await logAuditAction({
-                    user,
-                    identity,
-                    action: 'DELETE_STAFF',
-                    targetType: 'staff',
-                    targetId: staff.uid,
-                    details: `Removed officer ${staff.email}`,
-                  });
-                  await loadWorkspaceData(identity);
-                }}
-                onAddSuperAdmin={async (uid, email, displayName) => {
-                  await addSuperAdmin({ uid, email, displayName, addedByUid: user.uid });
-                  await logAuditAction({
-                    user,
-                    identity,
-                    action: 'ADD_SUPER_ADMIN',
-                    targetType: 'super_admins',
-                    targetId: uid,
-                    details: `Added hidden super admin ${email}`,
-                  });
-                  await loadWorkspaceData(identity);
-                }}
-                onRemoveSuperAdmin={async (record) => {
-                  await removeSuperAdmin(record.uid);
-                  await logAuditAction({
-                    user,
-                    identity,
-                    action: 'REMOVE_SUPER_ADMIN',
-                    targetType: 'super_admins',
-                    targetId: record.uid,
-                    details: `Removed hidden super admin ${record.email}`,
-                  });
-                  await loadWorkspaceData(identity);
-                }}
-              />
-            )}
+                  {customBrSubs.length > 0 && isBrExpanded && (
+                    <div className="pl-4 pr-1 space-y-0.5 border-l border-purple-300/40 dark:border-cyan-400/25 ml-4">
+                      {customBrSubs.map((sub) => {
+                        const isSubActive =
+                          activeView === 'section' &&
+                          selectedSectionId === br.id &&
+                          selectedSubSectionId === sub.id;
+                        return (
+                          <button
+                            key={sub.id}
+                            type="button"
+                            onClick={() => navigateToSection(br.id, sub.id)}
+                            className={`w-full text-left px-2.5 py-1.5 rounded-lg text-[11px] leading-snug transition-colors cursor-pointer ${
+                              isSubActive
+                                ? 'bg-white/25 text-white font-bold'
+                                : 'text-purple-100 hover:bg-white/12 dark:text-slate-300 dark:hover:bg-white/10'
+                            }`}
+                          >
+                            <span className="line-clamp-2">{sub.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </>
         )}
-      </main>
+
+        {/* Governance, Resource Profile & Planning */}
+        <div className="pt-3.5 pb-1 px-2 text-[10px] font-bold uppercase tracking-wider text-purple-200 dark:text-cyan-300/80">
+          {APP_STRINGS.nav.institutionalPlansGroup[lang]}
+        </div>
+
+        {(
+          [
+            { id: 'resource_profile', Icon: Layers, label: APP_STRINGS.nav.resourceProfile[lang] },
+            { id: 'admin_report', Icon: BookOpen, label: `${APP_STRINGS.nav.adminReport[lang]} (${adminReportCompletedCount}/16)` },
+            { id: 'hr_plan', Icon: ClipboardCheck, label: APP_STRINGS.nav.hrPlan[lang] },
+            { id: 'action_plan', Icon: FolderKanban, label: APP_STRINGS.nav.actionPlan[lang] },
+            { id: 'strategic_plan', Icon: Compass, label: APP_STRINGS.nav.strategicPlan[lang] },
+            { id: 'activity_plan', Icon: ClipboardList, label: APP_STRINGS.nav.activityPlan[lang] },
+            { id: 'procurement_plan', Icon: ShoppingCart, label: APP_STRINGS.nav.procurementPlan[lang] },
+          ] as const
+        ).map((item) => {
+          const IconComp = item.Icon;
+          const isAct = activeView === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => {
+                setActiveView(item.id);
+                setMobileMenuOpen(false);
+              }}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-semibold transition-colors cursor-pointer ${
+                isAct
+                  ? 'bg-white text-purple-900 font-bold dark:bg-purple-600 dark:text-white'
+                  : 'text-purple-50 hover:bg-white/15 dark:text-slate-100 dark:hover:bg-white/10'
+              }`}
+            >
+              <IconComp className="w-4 h-4 shrink-0" />
+              <span className="truncate">{item.label}</span>
+            </button>
+          );
+        })}
+
+        {/* Office Operations (+ Leave Management & Personal Files) */}
+        <div className="pt-3.5 pb-1 px-2 text-[10px] font-bold uppercase tracking-wider text-purple-200 dark:text-cyan-300/80">
+          {APP_STRINGS.nav.officeOpsGroup[lang]}
+        </div>
+
+        {(
+          [
+            { id: 'post_mail', Icon: Inbox, label: APP_STRINGS.nav.postMail[lang] },
+            { id: 'inventory', Icon: Package, label: APP_STRINGS.nav.inventory[lang] },
+            { id: 'maintenance', Icon: Wrench, label: APP_STRINGS.nav.maintenance[lang] },
+            { id: 'leave_management', Icon: CalendarCheck, label: APP_STRINGS.nav.leaveManagement[lang] },
+            { id: 'personal_files', Icon: FolderOpen, label: APP_STRINGS.nav.personalFiles[lang] },
+          ] as const
+        ).map((item) => {
+          const IconComp = item.Icon;
+          const isAct = activeView === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => {
+                setActiveView(item.id);
+                setMobileMenuOpen(false);
+              }}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-semibold transition-colors cursor-pointer ${
+                isAct
+                  ? 'bg-white text-purple-900 font-bold dark:bg-purple-600 dark:text-white'
+                  : 'text-purple-50 hover:bg-white/15 dark:text-slate-100 dark:hover:bg-white/10'
+              }`}
+            >
+              <IconComp className="w-4 h-4 shrink-0" />
+              <span className="truncate">{item.label}</span>
+            </button>
+          );
+        })}
+
+        {/* Integrated Registries & Admin Tools (Social Services 16 sections are accessed from Main Dashboard cards) */}
+        <div className="pt-3.5 pb-1 px-2 text-[10px] font-bold uppercase tracking-wider text-purple-200 dark:text-cyan-300/80">
+          {APP_STRINGS.nav.adminToolsGroup[lang]}
+        </div>
+
+        {canAccessRegistry && (
+          <button
+            type="button"
+            onClick={() => {
+              setActiveView('registry');
+              setMobileMenuOpen(false);
+            }}
+            className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-semibold transition-colors cursor-pointer ${
+              activeView === 'registry'
+                ? 'bg-white text-purple-900 font-bold dark:bg-purple-600 dark:text-white'
+                : 'text-purple-50 hover:bg-white/15 dark:text-slate-100 dark:hover:bg-white/10'
+            }`}
+          >
+            <Users className="w-4 h-4 shrink-0" />
+            <span className="truncate">{APP_STRINGS.nav.registry[lang]}</span>
+          </button>
+        )}
+
+        {canAccessWelfare && (
+          <button
+            type="button"
+            onClick={() => {
+              setWelfareFilterCategory('all');
+              setActiveView('welfare');
+              setMobileMenuOpen(false);
+            }}
+            className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-semibold transition-colors cursor-pointer ${
+              activeView === 'welfare'
+                ? 'bg-white text-purple-900 font-bold dark:bg-purple-600 dark:text-white'
+                : 'text-purple-50 hover:bg-white/15 dark:text-slate-100 dark:hover:bg-white/10'
+            }`}
+          >
+            <HeartHandshake className="w-4 h-4 shrink-0" />
+            <span className="truncate">{APP_STRINGS.nav.welfare[lang]}</span>
+          </button>
+        )}
+
+        {canAccessOrgs && (
+          <button
+            type="button"
+            onClick={() => {
+              setActiveView('orgs');
+              setMobileMenuOpen(false);
+            }}
+            className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-semibold transition-colors cursor-pointer ${
+              activeView === 'orgs'
+                ? 'bg-white text-purple-900 font-bold dark:bg-purple-600 dark:text-white'
+                : 'text-purple-50 hover:bg-white/15 dark:text-slate-100 dark:hover:bg-white/10'
+            }`}
+          >
+            <Building2 className="w-4 h-4 shrink-0" />
+            <span className="truncate">{APP_STRINGS.nav.orgs[lang]}</span>
+          </button>
+        )}
+
+        {canAccessSheets && (
+          <button
+            type="button"
+            onClick={() => {
+              setActiveView('sheets');
+              setMobileMenuOpen(false);
+            }}
+            className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-semibold transition-colors cursor-pointer ${
+              activeView === 'sheets'
+                ? 'bg-white text-purple-900 font-bold dark:bg-purple-600 dark:text-white'
+                : 'text-purple-50 hover:bg-white/15 dark:text-slate-100 dark:hover:bg-white/10'
+            }`}
+          >
+            <FileSpreadsheet className="w-4 h-4 shrink-0" />
+            <span className="truncate">{APP_STRINGS.nav.sheets[lang]}</span>
+          </button>
+        )}
+
+        {showAdminTab && (
+          <button
+            type="button"
+            onClick={() => {
+              setActiveView('access');
+              setMobileMenuOpen(false);
+            }}
+            className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-semibold transition-colors cursor-pointer ${
+              activeView === 'access'
+                ? 'bg-white text-purple-900 font-bold dark:bg-purple-600 dark:text-white'
+                : 'text-purple-50 hover:bg-white/15 dark:text-slate-100 dark:hover:bg-white/10'
+            }`}
+          >
+            <Shield className="w-4 h-4 shrink-0" />
+            <span className="truncate">{APP_STRINGS.nav.access[lang]}</span>
+          </button>
+        )}
+      </nav>
+    </div>
+  );
+
+  return (
+    <div className="relative min-h-screen flex">
+      {/* Ambient 3D floating orbs & glowing rings matching frosted-glass theme */}
+      <div className="ds-ambient-orbs" aria-hidden="true">
+        <div className="ds-orb ds-orb-1" />
+        <div className="ds-orb ds-orb-2" />
+        <div className="ds-orb ds-orb-3" />
+        <div className="ds-orb ds-orb-4" />
+        <div className="ds-ring ds-ring-1" />
+        <div className="ds-ring ds-ring-2" />
+      </div>
+      <StateEmblemWatermark />
+
+      {/* Desktop Personalized Left Sidebar */}
+      <aside className="hidden lg:flex lg:flex-col lg:w-72 lg:shrink-0 sticky top-0 h-screen z-30 glass-sidebar no-print">
+        {renderSidebarContent()}
+      </aside>
+
+      {/* Mobile Slide-Over Sidebar Drawer */}
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden flex no-print">
+          <div
+            className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm"
+            onClick={() => setMobileMenuOpen(false)}
+          />
+          <aside className="relative z-10 w-72 max-w-[85vw] h-full glass-sidebar shadow-2xl">
+            {renderSidebarContent()}
+          </aside>
+        </div>
+      )}
+
+      {/* Right Workspace Column */}
+      <div className="flex-1 min-w-0 flex flex-col relative z-10">
+        {/* Compact Top Bar */}
+        <header className="sticky top-0 z-20 glass-surface border-x-0 border-t-0 border-b border-white/60 dark:border-white/14 no-print">
+          <div className="px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(true)}
+                className="lg:hidden p-2 rounded-xl glass-card-subtle text-slate-900 dark:text-slate-100"
+                aria-label="Open menu"
+              >
+                <Menu className="w-4 h-4" />
+              </button>
+              <span className="font-semibold text-xs sm:text-sm text-slate-950 dark:text-white truncate">
+                {APP_STRINGS.officeFull[lang]}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => loadWorkspaceData(identity)}
+                disabled={loadingData}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg glass-card-subtle text-slate-900 dark:text-slate-100 text-xs font-medium hover:bg-white/80 dark:hover:bg-white/15"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingData ? 'animate-spin' : ''}`} />
+                <span className="hidden sm:inline">{APP_STRINGS.actions.refresh[lang]}</span>
+              </button>
+
+              {/* 3-Language Switcher */}
+              <div className="inline-flex rounded-lg glass-card-subtle p-0.5">
+                {(
+                  [
+                    ['si', 'සිං'],
+                    ['en', 'EN'],
+                    ['ta', 'த'],
+                  ] as [AppLanguage, string][]
+                ).map(([code, label]) => (
+                  <button
+                    key={code}
+                    type="button"
+                    onClick={() => setLang(code)}
+                    className={`px-2 py-1 rounded-md text-[11px] font-semibold transition-all ${
+                      lang === code
+                        ? 'glass-cta text-white shadow-sm'
+                        : 'text-slate-800 dark:text-slate-200 hover:text-slate-950 dark:hover:text-white'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                onClick={toggleTheme}
+                className="p-1.5 rounded-lg glass-card-subtle text-slate-900 dark:text-slate-100 hover:bg-white/80 dark:hover:bg-white/15"
+                aria-label="Toggle Light/Dark Theme"
+              >
+                {theme === 'dark' ? <Sun className="w-4 h-4 text-amber-300" /> : <Moon className="w-4 h-4 text-indigo-700" />}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl glass-cta text-white text-xs font-semibold whitespace-nowrap"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">{APP_STRINGS.actions.signOut[lang]}</span>
+              </button>
+            </div>
+          </div>
+        </header>
+
+        {/* Main Workspace Canvas */}
+        <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto pb-12">
+          {loadingData && subjectRecords.length === 0 && beneficiaries.length === 0 ? (
+            <div className="glass-surface rounded-2xl p-8 space-y-4">
+              <div className="h-6 w-56 rounded-lg bg-slate-900/10 dark:bg-white/10 animate-pulse" />
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+                {[1, 2, 3, 4].map((i) => (
+                  <div key={i} className="h-28 rounded-2xl bg-slate-900/8 dark:bg-white/8 animate-pulse" />
+                ))}
+              </div>
+            </div>
+          ) : (
+            <>
+              {activeView === 'dashboard' && (
+                <DashboardAnalytics
+                  currentUserUid={user.uid}
+                  currentOfficerName={currentOfficerName}
+                  currentOfficerDesignation={currentRoleLabel}
+                  currentOfficerPhoto={currentAvatarUrl}
+                  currentOfficerRole={identity.effectiveRole}
+                  subjectRecords={subjectRecords}
+                  officerProgress={officerProgress}
+                  beneficiaries={beneficiaries}
+                  welfareActivities={welfareActivities}
+                  voluntaryOrgs={voluntaryOrgs}
+                  staffMembers={staffMembers}
+                  schemas={sectionSchemas}
+                  assignedBranches={assignedBranches}
+                  assignedSections={assignedSections}
+                  assignedSubSections={assignedSubSections}
+                  customOfficerSubjects={customOfficerSubjects}
+                  isExecutiveOversight={isExecutiveOversight}
+                  isNormalOfficer={
+                    !isExecutiveOversight &&
+                    identity.effectiveRole !== 'section_head'
+                  }
+                  lang={lang}
+                  governanceCounts={governanceCounts}
+                  adminReportCompletedCount={adminReportCompletedCount}
+                  onOpenGovernanceView={(view) => {
+                    setActiveView(view);
+                    setMobileMenuOpen(false);
+                  }}
+                  onOpenSection={(secId, subId) => navigateToSection(secId, subId)}
+                  onCreateProgress={async (input: OfficerProgressInput) => {
+                    const id = await createOfficerProgress(input, user, identity);
+                    await logAuditAction({
+                      user,
+                      identity,
+                      action: 'CREATE_OFFICER_PROGRESS',
+                      targetType: 'officer_progress',
+                      targetId: id,
+                      details: `Logged progress for Section ${input.sectionId}: ${input.taskTitle} (${input.completedCount}/${input.targetCount})`,
+                    });
+                    await loadWorkspaceData(identity);
+                  }}
+                  onUpdateProgressStatus={async (
+                    id: string,
+                    status: ProgressStatus,
+                    completedCount: number,
+                    targetCount: number
+                  ) => {
+                    await updateOfficerProgress(id, { status, completedCount, targetCount });
+                    await loadWorkspaceData(identity);
+                  }}
+                  onDeleteProgress={async (item: OfficerProgress) => {
+                    await deleteOfficerProgress(item.id);
+                    await loadWorkspaceData(identity);
+                  }}
+                />
+              )}
+
+              {activeView === 'admin_report' && (
+                <AdminReportWorkspace
+                  chapters={adminReportChapters}
+                  staffMembers={staffMembers}
+                  identity={identity}
+                  currentUserUid={user.uid}
+                  lang={lang}
+                  onSaveChapter={async (input) => {
+                    const id = await saveAdminReportChapter(
+                      input,
+                      user,
+                      currentOfficerName,
+                      currentRoleLabel
+                    );
+                    await logAuditAction({
+                      user,
+                      identity,
+                      action: 'SAVE_ADMIN_REPORT_CHAPTER',
+                      targetType: 'admin_report_chapters',
+                      targetId: id,
+                      details: `Updated Admin Report ${input.reportYear} Ch.${input.chapterNo} (${input.status})`,
+                    });
+                    await loadWorkspaceData(identity);
+                    return id;
+                  }}
+                  onDeleteChapter={async (id) => {
+                    await deleteAdminReportChapter(id);
+                    await loadWorkspaceData(identity);
+                  }}
+                />
+              )}
+
+              {(activeView === 'resource_profile' ||
+                activeView === 'hr_plan' ||
+                activeView === 'action_plan' ||
+                activeView === 'strategic_plan' ||
+                activeView === 'activity_plan' ||
+                activeView === 'procurement_plan' ||
+                activeView === 'post_mail' ||
+                activeView === 'inventory' ||
+                activeView === 'maintenance') && (
+                <GovernancePlansWorkspace
+                  moduleId={
+                    activeView === 'hr_plan'
+                      ? hrPlanModule
+                      : (activeView as GovernanceModuleId)
+                  }
+                  records={governancePlans}
+                  sectionSchemas={sectionSchemas}
+                  identity={identity}
+                  currentUserUid={user.uid}
+                  lang={lang}
+                  onSwitchModule={(nextMod) => {
+                    if (
+                      nextMod === 'hr_plan_cadre' ||
+                      nextMod === 'hr_plan_3d_gap' ||
+                      nextMod === 'hr_plan_priority'
+                    ) {
+                      setHrPlanModule(nextMod);
+                      setActiveView('hr_plan');
+                    }
+                  }}
+                  onSaveColumns={async (modId, cols: SectionFieldDefinition[]) => {
+                    await saveSectionSchema({
+                      sectionId: 'GOV' as unknown as SectionId,
+                      subSectionId: modId as unknown as SubSectionId,
+                      columns: cols,
+                      user,
+                      actorName: currentOfficerName,
+                    });
+                    await loadWorkspaceData(identity);
+                  }}
+                  onCreate={async (input: GovernancePlanInput) => {
+                    const id = await createGovernancePlan(
+                      input,
+                      user,
+                      currentOfficerName,
+                      currentRoleLabel
+                    );
+                    await logAuditAction({
+                      user,
+                      identity,
+                      action: 'CREATE_GOVERNANCE_PLAN',
+                      targetType: 'governance_plans',
+                      targetId: id,
+                      details: `${input.moduleId} (${input.planYear}): ${input.titleOrItem}`,
+                    });
+                    await loadWorkspaceData(identity);
+                  }}
+                  onBatchCreate={async (rows, sourceLabel) => {
+                    const imported = await batchCreateGovernancePlans(
+                      rows,
+                      user,
+                      currentOfficerName,
+                      currentRoleLabel
+                    );
+                    await logAuditAction({
+                      user,
+                      identity,
+                      action: 'BATCH_IMPORT_GOVERNANCE_PLAN',
+                      targetType: 'governance_plans',
+                      targetId: 'batch_import',
+                      details: `Imported ${imported} governance rows from ${sourceLabel}`,
+                    });
+                    await loadWorkspaceData(identity);
+                    return imported;
+                  }}
+                  onUpdate={async (id, input) => {
+                    await updateGovernancePlan(id, input, user);
+                    await loadWorkspaceData(identity);
+                  }}
+                  onDelete={async (record) => {
+                    await deleteGovernancePlan(record.id);
+                    await logAuditAction({
+                      user,
+                      identity,
+                      action: 'DELETE_GOVERNANCE_PLAN',
+                      targetType: 'governance_plans',
+                      targetId: record.id,
+                      details: `Deleted ${record.moduleId} (${record.titleOrItem})`,
+                    });
+                    await loadWorkspaceData(identity);
+                  }}
+                  onBatchDelete={async (ids) => {
+                    const deleted = await batchDeleteGovernancePlans(ids);
+                    await logAuditAction({
+                      user,
+                      identity,
+                      action: 'CLEAR_GOVERNANCE_PLAN_SCOPE',
+                      targetType: 'governance_plans',
+                      targetId: 'batch_clear',
+                      details: `Cleared ${deleted} old records from governance module`,
+                    });
+                    await loadWorkspaceData(identity);
+                    return deleted;
+                  }}
+                />
+              )}
+
+              {(activeView === 'leave_management' || activeView === 'personal_files') && (
+                <ConnectedAppsWorkspace
+                  mode={activeView}
+                  config={externalAppsConfig}
+                  canConfigure={identity.isSystemAdmin || identity.isSuperAdmin}
+                  lang={lang}
+                  onSaveConfig={async (next) => {
+                    await saveExternalAppsConfig(next, user);
+                    setExternalAppsConfig({
+                      ...next,
+                      updatedByUid: user.uid,
+                    });
+                    await logAuditAction({
+                      user,
+                      identity,
+                      action: 'UPDATE_CONNECTED_APPS_CONFIG',
+                      targetType: 'system_settings',
+                      targetId: 'external_apps',
+                      details: `Updated Leave/Personal Files connected app URLs`,
+                    });
+                  }}
+                />
+              )}
+
+              {activeView === 'section' && (
+                <SubjectSectionWorkspace
+                  sectionId={selectedSectionId}
+                  initialSubSectionId={selectedSubSectionId}
+                  assignedSubSections={assignedSubSections}
+                  isExecutiveOversight={isExecutiveOversight}
+                  isNormalOfficer={
+                    !isExecutiveOversight &&
+                    identity.effectiveRole !== 'section_head'
+                  }
+                  schemas={sectionSchemas}
+                  records={subjectRecords}
+                  staffMembers={staffMembers}
+                  availableGnDivisions={availableGnDivisions}
+                  canCreate={perms.canCreate}
+                  canEdit={perms.canEdit}
+                  canDelete={perms.canDelete}
+                  canExport={perms.canExport}
+                  lang={lang}
+                  currentUserUid={user.uid}
+                  currentUserName={currentOfficerName}
+                  onSaveSchema={async (secId, subId, columns: SectionFieldDefinition[], meta) => {
+                    await saveSectionSchema({
+                      sectionId: secId,
+                      subSectionId: subId,
+                      subSectionTitle: meta?.subSectionTitle,
+                      sourceFileName: meta?.sourceFileName,
+                      isCustomSubSection: meta?.isCustomSubSection,
+                      createdByUid: meta?.isCustomSubSection ? user.uid : undefined,
+                      columns,
+                      user,
+                      actorName: currentOfficerName,
+                    });
+                    await loadWorkspaceData(identity);
+                  }}
+                  onDeleteSubSection={async (schemaDocId: string) => {
+                    await deleteSectionSchema(schemaDocId);
+                    await logAuditAction({
+                      user,
+                      identity,
+                      action: 'DELETE_CUSTOM_SUBSECTION',
+                      targetType: 'section_schemas',
+                      targetId: schemaDocId,
+                      details: `Deleted custom sub-section schema ${schemaDocId}`,
+                    });
+                    await loadWorkspaceData(identity);
+                  }}
+                  onCreateRecord={async (input: SubjectRecordInput) => {
+                    const id = await createSubjectRecord(
+                      input,
+                      user,
+                      currentOfficerName,
+                      currentRoleLabel
+                    );
+                    await logAuditAction({
+                      user,
+                      identity,
+                      action: 'CREATE_SUBJECT_RECORD',
+                      targetType: 'subject_records',
+                      targetId: id,
+                      details: `Sec ${input.sectionId}/${input.subSectionId}: ${input.titleOrName} (${input.referenceNo})`,
+                    });
+                    await loadWorkspaceData(identity);
+                  }}
+                  onBatchImportRecords={async (rows, sourceLabel) => {
+                    const imported = await batchCreateSubjectRecords(
+                      rows,
+                      user,
+                      currentOfficerName,
+                      currentRoleLabel
+                    );
+                    await logAuditAction({
+                      user,
+                      identity,
+                      action: 'BATCH_IMPORT_EXCEL_RECORDS',
+                      targetType: 'subject_records',
+                      targetId: 'excel_batch',
+                      details: `Imported ${imported} records from ${sourceLabel}`,
+                    });
+                    await loadWorkspaceData(identity);
+                    return imported;
+                  }}
+                  onUpdateRecord={async (id, input) => {
+                    await updateSubjectRecord(id, input, user);
+                    await loadWorkspaceData(identity);
+                  }}
+                  onDeleteRecord={async (rec) => {
+                    await deleteSubjectRecord(rec.id);
+                    await logAuditAction({
+                      user,
+                      identity,
+                      action: 'DELETE_SUBJECT_RECORD',
+                      targetType: 'subject_records',
+                      targetId: rec.id,
+                      details: `Deleted ${rec.titleOrName} (${rec.referenceNo})`,
+                    });
+                    await loadWorkspaceData(identity);
+                  }}
+                  onOpenLegacyLink={(target) => {
+                    if (target === 'registry' && canAccessRegistry) setActiveView('registry');
+                    if (target === 'orgs' && canAccessOrgs) setActiveView('orgs');
+                    if (target === 'sheets' && canAccessSheets) setActiveView('sheets');
+                  }}
+                />
+              )}
+
+              {activeView === 'registry' && canAccessRegistry && (
+                <BeneficiaryRegistry
+                  beneficiaries={beneficiaries}
+                  welfareActivities={welfareActivities}
+                  availableGnDivisions={availableGnDivisions}
+                  assignedSections={assignedSections}
+                  isExecutiveOversight={isExecutiveOversight}
+                  lang={lang}
+                  canCreate={perms.canCreate}
+                  canEdit={perms.canEdit}
+                  canDelete={perms.canDelete}
+                  canExport={perms.canExport}
+                  onCreateBeneficiary={async (input: BeneficiaryInput) => {
+                    const id = await createBeneficiary(input, user);
+                    await logAuditAction({
+                      user,
+                      identity,
+                      action: 'CREATE_BENEFICIARY',
+                      targetType: 'beneficiaries',
+                      targetId: id,
+                      details: `Registered ${input.name} (${input.fileNo})`,
+                    });
+                    await loadWorkspaceData(identity);
+                  }}
+                  onUpdateBeneficiary={async (id: string, input: BeneficiaryInput) => {
+                    await updateBeneficiary(id, input, user);
+                    await logAuditAction({
+                      user,
+                      identity,
+                      action: 'UPDATE_BENEFICIARY',
+                      targetType: 'beneficiaries',
+                      targetId: id,
+                      details: `Updated ${input.name} (${input.fileNo})`,
+                    });
+                    await loadWorkspaceData(identity);
+                  }}
+                  onDeleteBeneficiary={async (b: Beneficiary) => {
+                    await deleteBeneficiary(b.id);
+                    await logAuditAction({
+                      user,
+                      identity,
+                      action: 'DELETE_BENEFICIARY',
+                      targetType: 'beneficiaries',
+                      targetId: b.id,
+                      details: `Deleted ${b.name} (${b.fileNo})`,
+                    });
+                    await loadWorkspaceData(identity);
+                  }}
+                  onOpenWelfareForBeneficiary={(b: Beneficiary) => {
+                    setPreselectedBenForWelfare(b);
+                    setWelfareFilterCategory('all');
+                    setActiveView('welfare');
+                  }}
+                />
+              )}
+
+              {activeView === 'welfare' && canAccessWelfare && (
+                <WelfareActivities
+                  beneficiaries={beneficiaries}
+                  welfareActivities={welfareActivities}
+                  lang={lang}
+                  canManageWelfare={perms.canManageWelfare}
+                  canDelete={perms.canDelete}
+                  isSystemOrSuperAdmin={identity.isSystemAdmin || identity.isSuperAdmin}
+                  canExport={perms.canExport}
+                  initialCategory={welfareFilterCategory}
+                  preselectedBeneficiary={preselectedBenForWelfare}
+                  onClearPreselected={() => setPreselectedBenForWelfare(null)}
+                  onCreateWelfare={async (input: WelfareInput) => {
+                    const id = await createWelfareActivity(input, user);
+                    await logAuditAction({
+                      user,
+                      identity,
+                      action: 'CREATE_WELFARE',
+                      targetType: 'welfare_activities',
+                      targetId: id,
+                      details: `${input.serviceTitle} (${input.amountOrQty}) for ${input.beneficiaryName}`,
+                    });
+                    await loadWorkspaceData(identity);
+                  }}
+                  onUpdateWelfareStatus={async (id: string, status: WelfareStatus) => {
+                    await updateWelfareActivity(id, { status });
+                    await loadWorkspaceData(identity);
+                  }}
+                  onDeleteWelfare={async (activity: WelfareActivity) => {
+                    await deleteWelfareActivity(activity.id);
+                    await loadWorkspaceData(identity);
+                  }}
+                />
+              )}
+
+              {activeView === 'orgs' && canAccessOrgs && (
+                <VoluntaryOrgsPanel
+                  orgs={voluntaryOrgs}
+                  availableGnDivisions={availableGnDivisions}
+                  lang={lang}
+                  canManage={perms.canManageWelfare}
+                  canEdit={perms.canEdit}
+                  canDelete={perms.canDelete}
+                  canExport={perms.canExport}
+                  onCreate={async (input: VoluntaryOrgInput) => {
+                    const id = await createVoluntaryOrg(input, user);
+                    await logAuditAction({
+                      user,
+                      identity,
+                      action: 'CREATE_VOLUNTARY_ORG',
+                      targetType: 'voluntary_orgs',
+                      targetId: id,
+                      details: `Registered NGO ${input.orgName} (${input.regNo})`,
+                    });
+                    await loadWorkspaceData(identity);
+                  }}
+                  onUpdate={async (id, input) => {
+                    await updateVoluntaryOrg(id, input);
+                    await loadWorkspaceData(identity);
+                  }}
+                  onDelete={async (org) => {
+                    await deleteVoluntaryOrg(org.id);
+                    await loadWorkspaceData(identity);
+                  }}
+                />
+              )}
+
+              {activeView === 'sheets' && canAccessSheets && (
+                <SheetsAndServerlessHub
+                  beneficiaries={beneficiaries}
+                  allSheetSettings={allSheetSettings}
+                  assignedBranches={assignedBranches}
+                  assignedSections={assignedSections}
+                  isExecutiveOversight={isExecutiveOversight}
+                  lang={lang}
+                  canSyncSheets={perms.canSyncSheets}
+                  onReauthorizeSheets={(preferredEmail) => handleReauthorizeSheets(preferredEmail)}
+                  onSaveSetting={async (setting, docId) => {
+                    await saveSheetSetting(setting, user, docId || 'sheet_config');
+                    await loadWorkspaceData(identity);
+                  }}
+                  onImportRows={async (rows, sourceLabel) => {
+                    const result = await batchImportBeneficiaries(rows, user, beneficiaries);
+                    await logAuditAction({
+                      user,
+                      identity,
+                      action: 'IMPORT_GOOGLE_SHEET',
+                      targetType: 'beneficiaries',
+                      targetId: 'batch_import',
+                      details: `Imported ${result.imported} rows from ${sourceLabel}`,
+                    });
+                    await loadWorkspaceData(identity);
+                    return result;
+                  }}
+                  onImportSectionPrograms={async (rows) => {
+                    let imported = 0;
+                    for (const row of rows) {
+                      await createDivisionProgram(row, user);
+                      imported++;
+                    }
+                    await loadWorkspaceData(identity);
+                    return { imported };
+                  }}
+                  onImportSectionOrgs={async (rows) => {
+                    let imported = 0;
+                    for (const row of rows) {
+                      await createVoluntaryOrg(row, user);
+                      imported++;
+                    }
+                    await loadWorkspaceData(identity);
+                    return { imported };
+                  }}
+                />
+              )}
+
+              {activeView === 'access' && showAdminTab && (
+                <AccessControlPanel
+                  currentUserUid={user.uid}
+                  isSuperAdmin={identity.isSuperAdmin}
+                  staffMembers={staffMembers}
+                  superAdmins={superAdmins}
+                  auditLogs={auditLogs}
+                  lang={lang}
+                  onUpdateStaff={async (uid, updates) => {
+                    await updateStaffMember(uid, updates);
+                    await logAuditAction({
+                      user,
+                      identity,
+                      action: 'UPDATE_OFFICER_ACCESS',
+                      targetType: 'staff',
+                      targetId: uid,
+                      details: `Updated officer permissions/sections`,
+                    });
+                    await loadWorkspaceData(identity);
+                  }}
+                  onProvisionOfficer={async (params) => {
+                    const created = await createStaffEmailAccount(
+                      params.email,
+                      params.tempPassword,
+                      params.displayName,
+                      params.nic
+                    );
+                    await createStaffProfileByAdmin({
+                      uid: created.uid,
+                      email: created.email,
+                      nic: params.nic,
+                      authType: created.authType,
+                      displayName: params.displayName,
+                      designation: params.designation,
+                      staffDivision: params.staffDivision,
+                      photoURL: params.photoURL,
+                      role: params.role,
+                      assignedBranches: params.assignedBranches,
+                      assignedSections: params.assignedSections,
+                      assignedSubSections: params.assignedSubSections,
+                      customOfficerSubjects: params.customOfficerSubjects,
+                      adminReportChapters: params.adminReportChapters,
+                      canEditResourceProfile: params.canEditResourceProfile,
+                      canCompileAdminReport: params.canCompileAdminReport,
+                      canEditHrPlan: params.canEditHrPlan,
+                      canManageOfficeOps: params.canManageOfficeOps,
+                    });
+                    await logAuditAction({
+                      user,
+                      identity,
+                      action: 'PROVISION_STAFF_ACCOUNT',
+                      targetType: 'staff',
+                      targetId: created.uid,
+                      details: `Provisioned officer ${params.nic || created.email} (${params.role})`,
+                    });
+                    await loadWorkspaceData(identity);
+                  }}
+                  onSendPasswordReset={async (staff) => {
+                    await sendResetPasswordEmail(staff.email);
+                  }}
+                  onDeleteStaff={async (staff) => {
+                    await deleteStaffMember(staff.uid);
+                    await loadWorkspaceData(identity);
+                  }}
+                  onHandoverSystemAdmin={async (targetStaff) => {
+                    await handoverSystemAdminRole(targetStaff.uid, user.uid);
+                    await logAuditAction({
+                      user,
+                      identity,
+                      action: 'HANDOVER_SYSTEM_ADMIN',
+                      targetType: 'staff',
+                      targetId: targetStaff.uid,
+                      details: `Transferred System Admin role to ${targetStaff.displayName}; previous System Admin demoted to subject_officer`,
+                    });
+                    await refreshIdentityAndData(user);
+                    setActiveView('dashboard');
+                  }}
+                  onAddSuperAdmin={async (uid, email, displayName) => {
+                    await addSuperAdmin({ uid, email, displayName, addedByUid: user.uid });
+                    await loadWorkspaceData(identity);
+                  }}
+                  onRemoveSuperAdmin={async (record) => {
+                    await removeSuperAdmin(record.uid);
+                    await loadWorkspaceData(identity);
+                  }}
+                />
+              )}
+            </>
+          )}
+        </main>
+
+        <footer className="px-4 sm:px-6 py-4 border-t border-white/50 dark:border-white/12 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-800/75 dark:text-slate-300/75 no-print">
+          <span>{APP_STRINGS.officeFull[lang]}</span>
+          <span>{APP_STRINGS.brandSubtitle[lang]}</span>
+        </footer>
+      </div>
 
       {/* My Profile & Password Modal */}
       {showProfileModal && (
-        <div className="fixed inset-0 z-50 bg-emerald-950/45 backdrop-blur-sm flex items-center justify-center p-4 no-print">
+        <div className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-sm flex items-center justify-center p-4 no-print">
           <div className="glass-surface max-w-lg w-full rounded-2xl p-6 space-y-5 shadow-2xl max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between border-b border-emerald-900/10 dark:border-emerald-400/15 pb-3">
+            <div className="flex items-center justify-between border-b border-white/50 dark:border-white/12 pb-3">
               <div className="flex items-center gap-2.5">
-                <KeyRound className="w-5 h-5 text-emerald-700 dark:text-emerald-300" />
-                <h3 className="font-bold text-base text-emerald-950 dark:text-emerald-50">
-                  {t(
-                    lang,
-                    'මගේ පැතිකඩ සහ මුරපද සැකසුම්',
-                    'My Profile & Password Security',
-                    'எனது சுயவிவரம் மற்றும் கடவுச்சொல்'
-                  )}
+                <KeyRound className="w-5 h-5 text-cyan-700 dark:text-cyan-300" />
+                <h3 className="font-bold text-base text-slate-950 dark:text-white">
+                  {t(lang, 'මගේ පැතිකඩ සහ මුරපද සැකසුම්', 'My Profile & Password Security', 'எனது சுயவிவரம் மற்றும் கடவுச்சொல்')}
                 </h3>
               </div>
               <button
                 type="button"
                 onClick={() => setShowProfileModal(false)}
-                className="p-1.5 rounded-lg hover:bg-emerald-900/10 text-emerald-900 dark:text-emerald-200"
+                className="p-1.5 rounded-lg hover:bg-white/50 dark:hover:bg-white/10"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1248,82 +1866,107 @@ function WorkspaceApp() {
               <div
                 className={`rounded-xl px-4 py-2.5 text-xs ${
                   profileMsg.type === 'ok'
-                    ? 'bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-700 text-emerald-900 dark:text-emerald-100'
-                    : 'bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-700 text-rose-900 dark:text-rose-200'
+                    ? 'bg-emerald-50/90 dark:bg-emerald-950/60 border border-emerald-300/70 text-emerald-900 dark:text-emerald-100'
+                    : 'bg-rose-50/90 dark:bg-rose-950/60 border border-rose-300/70 text-rose-900 dark:text-rose-200'
                 }`}
               >
                 {profileMsg.text}
               </div>
             )}
 
-            {/* Profile Photo Section */}
             <form onSubmit={handleSaveMyPhoto} className="space-y-3">
-              <div className="flex items-center gap-3">
+              <div className="flex flex-col items-center text-center gap-2">
                 {myPhotoInput ? (
                   <img
                     src={myPhotoInput}
                     alt="Avatar Preview"
                     referrerPolicy="no-referrer"
-                    className="w-12 h-12 rounded-xl object-cover border border-emerald-900/15"
+                    className="w-16 h-16 rounded-2xl object-cover border border-white/80 dark:border-cyan-400/40"
                   />
                 ) : (
-                  <div className="w-12 h-12 rounded-xl bg-emerald-900/10 dark:bg-emerald-800/40 flex items-center justify-center text-emerald-800 dark:text-emerald-200">
-                    <Camera className="w-5 h-5" />
+                  <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-cyan-500/20 to-violet-500/20 flex items-center justify-center text-cyan-800 dark:text-cyan-200">
+                    <Camera className="w-6 h-6" />
                   </div>
                 )}
-                <div className="min-w-0">
-                  <p className="text-xs font-bold text-emerald-950 dark:text-emerald-50 truncate">
-                    {identity.staffProfile?.displayName || user.displayName || user.email}
+                <div>
+                  <p className="text-xs font-bold text-slate-950 dark:text-white">
+                    {currentOfficerName}
                   </p>
-                  <p className="text-[11px] text-emerald-900/70 dark:text-emerald-200/75 truncate">
-                    {identity.staffProfile?.designation || currentRoleLabel} · {user.email}
+                  <p className="text-[11px] text-slate-700 dark:text-slate-300">
+                    {currentRoleLabel} {identity.staffProfile?.nic ? `· NIC: ${identity.staffProfile.nic}` : ''}
                   </p>
                 </div>
               </div>
 
-              <div>
-                <label className="block text-[11px] font-semibold text-emerald-900/80 dark:text-emerald-200 mb-1">
-                  {t(lang, 'පැතිකඩ ඡායාරූප URL (Profile Picture URL)', 'Profile Picture URL', 'சுயவிவரப் பட URL')}
-                </label>
-                <div className="flex gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    {t(lang, 'ඔබගේ නම (Display Name)', 'Display Name', 'பெயர்')}
+                  </label>
                   <input
-                    type="url"
-                    value={myPhotoInput}
-                    onChange={(e) => setMyPhotoInput(e.target.value)}
-                    placeholder="https://..."
-                    className="flex-1 px-3 py-2 rounded-xl border border-emerald-900/15 dark:border-emerald-400/20 bg-white dark:bg-emerald-950/80 text-xs text-emerald-950 dark:text-emerald-50"
+                    type="text"
+                    value={myNameInput}
+                    onChange={(e) => setMyNameInput(e.target.value)}
+                    disabled={!identity.staffProfile}
+                    className="w-full px-3 py-2 rounded-xl glass-input text-xs"
                   />
-                  <button
-                    type="submit"
-                    disabled={profileBusy}
-                    className="inline-flex items-center gap-1 px-3.5 py-2 rounded-xl bg-emerald-900 dark:bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-800"
-                  >
-                    <Check className="w-3.5 h-3.5" />
-                    <span>{APP_STRINGS.actions.save[lang]}</span>
-                  </button>
                 </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    {t(lang, 'තනතුර (Designation)', 'Designation', 'பதவி')}
+                  </label>
+                  <input
+                    type="text"
+                    value={myDesignationInput}
+                    onChange={(e) => setMyDesignationInput(e.target.value)}
+                    disabled={!identity.staffProfile}
+                    className="w-full px-3 py-2 rounded-xl glass-input text-xs"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-2 rounded-xl glass-card-subtle text-xs font-semibold hover:bg-white/80 dark:hover:bg-white/15">
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{t(lang, 'ඡායාරූපයක් Upload කරන්න', 'Upload Image File', 'படம் பதிவேற்று')}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handleMyPhotoUpload}
+                    className="hidden"
+                  />
+                </label>
+                <input
+                  type="text"
+                  value={myPhotoInput}
+                  onChange={(e) => setMyPhotoInput(e.target.value)}
+                  placeholder="https://... or uploaded photo"
+                  className="flex-1 min-w-[140px] px-3 py-2 rounded-xl glass-input text-xs"
+                />
+                <button
+                  type="submit"
+                  disabled={profileBusy}
+                  className="inline-flex items-center gap-1 px-3.5 py-2 rounded-xl bg-purple-700 hover:bg-purple-800 text-white text-xs font-semibold cursor-pointer"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>{APP_STRINGS.actions.save[lang]}</span>
+                </button>
               </div>
             </form>
 
-            {/* Change / Link Password Section */}
             <form
               onSubmit={handleChangeMyPassword}
-              className="space-y-3 pt-4 border-t border-emerald-900/10 dark:border-emerald-400/15"
+              className="space-y-3 pt-4 border-t border-white/50 dark:border-white/12"
             >
-              <p className="text-xs font-bold text-emerald-950 dark:text-emerald-50">
+              <p className="text-xs font-bold text-slate-950 dark:text-white">
                 {hasPasswordProvider
-                  ? t(lang, 'මුරපදය වෙනස් කරන්න (Change Password)', 'Change Your Password', 'கடவுச்சொல்லை மாற்றவும்')
-                  : t(
-                      lang,
-                      'Google ගිණුමට මුරපදයක් සම්බන්ධ කරන්න (Link Email Password)',
-                      'Set a Password for Email Sign-In',
-                      'மின்னஞ்சல் உள்நுழைவுக்கு கடவுச்சொல் அமைக்கவும்'
-                    )}
+                  ? t(lang, 'මුරපදය වෙනස් කරන්න (Change Password)', 'Change Password', 'கடவுச்சொல்லை மாற்றவும்')
+                  : t(lang, 'මුරපදයක් සකසන්න (Set Password)', 'Set Account Password', 'கடவுச்சொல் அமைக்கவும்')}
               </p>
 
               {hasPasswordProvider && (
                 <div>
-                  <label className="block text-[11px] font-semibold text-emerald-900/80 dark:text-emerald-200 mb-1">
+                  <label className="block text-[11px] font-semibold text-slate-800 dark:text-slate-200 mb-1">
                     {t(lang, 'වත්මන් මුරපදය', 'Current Password', 'தற்போதைய கடவுச்சொல்')}
                   </label>
                   <input
@@ -1331,15 +1974,15 @@ function WorkspaceApp() {
                     required
                     value={currentPw}
                     onChange={(e) => setCurrentPw(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-emerald-900/15 dark:border-emerald-400/20 bg-white dark:bg-emerald-950/80 text-xs text-emerald-950 dark:text-emerald-50"
+                    className="w-full px-3 py-2 rounded-xl glass-input text-xs"
                   />
                 </div>
               )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-[11px] font-semibold text-emerald-900/80 dark:text-emerald-200 mb-1">
-                    {t(lang, 'නව මුරපදය (අවම අක්ෂර 6)', 'New Password (min 6 chars)', 'புதிய கடவுச்சொல்')}
+                  <label className="block text-[11px] font-semibold text-slate-800 dark:text-slate-200 mb-1">
+                    {t(lang, 'නව මුරපදය (අවම අක්ෂර 6)', 'New Password', 'புதிய கடவுச்சொல்')}
                   </label>
                   <input
                     type="password"
@@ -1347,12 +1990,12 @@ function WorkspaceApp() {
                     minLength={6}
                     value={newPw}
                     onChange={(e) => setNewPw(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-emerald-900/15 dark:border-emerald-400/20 bg-white dark:bg-emerald-950/80 text-xs text-emerald-950 dark:text-emerald-50"
+                    className="w-full px-3 py-2 rounded-xl glass-input text-xs"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-semibold text-emerald-900/80 dark:text-emerald-200 mb-1">
-                    {t(lang, 'නව මුරපදය තහවුරු කරන්න', 'Confirm New Password', 'கடவுச்சொல்லை உறுதி செய்க')}
+                  <label className="block text-[11px] font-semibold text-slate-800 dark:text-slate-200 mb-1">
+                    {t(lang, 'මුරපදය තහවුරු කරන්න', 'Confirm Password', 'உறுதி செய்க')}
                   </label>
                   <input
                     type="password"
@@ -1360,7 +2003,7 @@ function WorkspaceApp() {
                     minLength={6}
                     value={confirmPw}
                     onChange={(e) => setConfirmPw(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-emerald-900/15 dark:border-emerald-400/20 bg-white dark:bg-emerald-950/80 text-xs text-emerald-950 dark:text-emerald-50"
+                    className="w-full px-3 py-2 rounded-xl glass-input text-xs"
                   />
                 </div>
               </div>
@@ -1369,36 +2012,22 @@ function WorkspaceApp() {
                 <button
                   type="button"
                   onClick={() => setShowProfileModal(false)}
-                  className="px-4 py-2 rounded-xl text-xs font-semibold bg-emerald-900/5 dark:bg-emerald-900/40 text-emerald-900 dark:text-emerald-100"
+                  className="px-4 py-2 rounded-xl text-xs font-semibold glass-card-subtle"
                 >
                   {APP_STRINGS.actions.cancel[lang]}
                 </button>
                 <button
                   type="submit"
                   disabled={profileBusy}
-                  className="px-4 py-2 rounded-xl text-xs font-semibold bg-emerald-900 dark:bg-emerald-600 text-white hover:bg-emerald-800 transition-colors"
+                  className="px-4 py-2 rounded-xl text-xs font-semibold glass-cta text-white"
                 >
-                  {hasPasswordProvider
-                    ? t(lang, 'මුරපදය යාවත්කාලීන කරන්න', 'Update Password', 'கடவுச்சொல்லைப் புதுப்பிக்கவும்')
-                    : t(lang, 'මුරපදය සුරකින්න', 'Save Password', 'கடவுச்சொல்லைச் சேமிக்கவும்')}
+                  {t(lang, 'මුරපදය යාවත්කාලීන කරන්න', 'Update Password', 'புதுப்பிக்கவும்')}
                 </button>
               </div>
             </form>
           </div>
         </div>
       )}
-
-      <footer className="relative z-10 max-w-7xl w-full mx-auto px-4 sm:px-6 py-4 border-t border-emerald-900/10 dark:border-emerald-400/15 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-900/65 dark:text-emerald-200/65 no-print">
-        <span>{APP_STRINGS.officeFull[lang]}</span>
-        <span>
-          {t(
-            lang,
-            'සමාජ සේවා අංශ 12 කළමනාකරණ සහ දත්ත විශ්ලේෂණ පද්ධතිය',
-            '12-Section Social Services Management & Analytics Registry',
-            '12 பிரிவுகள் சமூக சேவை முகாமைத்துவ மற்றும் பகுப்பாய்வு தளம்'
-          )}
-        </span>
-      </footer>
     </div>
   );
 }
